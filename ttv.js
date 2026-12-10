@@ -1,6 +1,6 @@
 /*
  * ttvrun.js — Торрент-ТВ (ttvrun.one / inwebview.com / streamoteka.com) для Lampa
- * ТВ-каналы + фильмы/сериалы. Cookies не хранятся в Lampa. ES5 (Chromium 38).
+ * ТВ-каналы + фильмы/сериалы (ленты как в Лампе, фильтры и сортировка в боковой панели). Cookies не хранятся в Lampa. ES5 (Chromium 38).
  *
  * Все запросы идут через воркер ttvrun-worker.js (адрес зашит ниже в WORKER, ключа нет).
  * Настройки → «Торрент-ТВ»: «Войти в аккаунт» / «Выйти из аккаунта» — плагин отправляет почту
@@ -12,7 +12,7 @@
     if (window.ttvrun_plugin_loaded) return;
     window.ttvrun_plugin_loaded = true;
 
-    var VERSION = '1.5.0';
+    var VERSION = '1.6.0';
     var WORKER = 'https://ttvrun.kiro41032.workers.dev';
     var API_TV = 'https://inwebview.com';
     var API_MAIN = 'https://ttvrun.one';
@@ -142,9 +142,6 @@
     function addStyle() {
         if ($('#ttvrun-style').length) return;
         $('body').append('<style id="ttvrun-style">' +
-            '.ttv-bar{padding:0 1.5em 1em;display:-webkit-flex;display:flex;-webkit-flex-wrap:wrap;flex-wrap:wrap}' +
-            '.ttv-btn{margin-right:1em;margin-bottom:.5em;padding:.7em 1.3em;background:rgba(255,255,255,.08);border-radius:.4em;font-size:1.2em}' +
-            '.ttv-btn.focus{background:#fff;color:#000}' +
             '.ttv-msg{padding:1em 1.5em;font-size:1.3em;opacity:.7}' +
             '.ttv-grid{display:-webkit-flex;display:flex;-webkit-flex-wrap:wrap;flex-wrap:wrap;padding:0 1em 8em 1em}' +
             '.ttv-ch{width:16.66%;padding:0 .5em;margin-bottom:1.2em;box-sizing:border-box}' +
@@ -265,14 +262,6 @@
             },
             back: onBack
         };
-    }
-
-    function addButton(bar, text, onEnter, setLast) {
-        var b = $('<div class="ttv-btn selector"></div>');
-        b.text(text);
-        b.on('hover:focus', function () { setLast(b[0]); });
-        b.on('hover:enter', onEnter);
-        bar.append(b);
     }
 
     function selectList(title, items, onSelect) {
@@ -1260,23 +1249,82 @@
 
     var collCache = null;
     var genreCache = null;
+    var countryCache = null;
 
-    var CAT_LABEL = { film: 'Фильмы', serial: 'Сериалы', animation: 'Мульты' };
+    var LINE = 20;          // карточек в ленте
+    var LINES_FIRST = 6;    // сколько лент сразу на вкладке категории
+    var LINES_STEP = 3;     // сколько лент подгружать при прокрутке вниз
+    var COMP = 'ttvrun_films';
 
-    function getCollections(cb) {
+    var CAT_LABEL = { film: 'Фильмы', serial: 'Сериалы', animation: 'Мультфильмы' };
+    var CATS = ['film', 'serial', 'animation'];
+    var STD = { all: 1, film: 1, serial: 1, animation: 1 };
+    var TABS = [
+        { id: 'all', title: 'Все' },
+        { id: 'film', title: 'Фильмы' },
+        { id: 'serial', title: 'Сериалы' },
+        { id: 'animation', title: 'Мультфильмы' },
+        { id: 'fav', title: 'Избранное' }
+    ];
+    var ORDERS = [
+        { key: '', label: 'По умолчанию' },
+        { key: 'popularity', label: 'Популярные' },
+        { key: 'air_date', label: 'Новинки' },
+        { key: 'year', label: 'Году выпуска' },
+        { key: 'encode_date', label: 'Дате добавления' },
+        { key: 'rating_kp', label: 'Рейтинг КиноПоиск' },
+        { key: 'rating_imdb', label: 'Рейтинг IMDb' },
+        { key: 'name', label: 'По алфавиту' },
+        { key: 'views', label: 'Просмотрам' },
+        { key: 'random', label: 'Случайно' }
+    ];
+    // у каких сортировок есть направление и какое по умолчанию
+    var ORDER_DIR = { air_date: 'desc', year: 'desc', encode_date: 'desc', rating_kp: 'desc', rating_imdb: 'desc', name: 'asc', views: 'desc' };
+    var CUR_YEAR = new Date().getFullYear();
+    var YEARS = [
+        { label: 'Любой', from: '', to: '' },
+        { label: '2020-е', from: '2020', to: String(CUR_YEAR) },
+        { label: '2010-е', from: '2010', to: '2019' },
+        { label: '2000-е', from: '2000', to: '2009' },
+        { label: '1990-е', from: '1990', to: '1999' },
+        { label: '1980-е', from: '1980', to: '1989' },
+        { label: '1970-е', from: '1970', to: '1979' },
+        { label: '1960-е', from: '1960', to: '1969' },
+        { label: 'До 1960', from: '1900', to: '1959' }
+    ];
+    var RATINGS = [
+        { label: 'Любой', val: '' },
+        { label: 'от 5', val: '5' },
+        { label: 'от 6', val: '6' },
+        { label: 'от 7', val: '7' },
+        { label: 'от 8', val: '8' },
+        { label: 'от 9', val: '9' }
+    ];
+    // всё, что настраивается фильтром (кроме раздела coll)
+    var FKEYS = ['order', 'order_dir', 'genre_inc', 'genre_exc', 'genre_combo', 'year_from', 'year_to', 'rating_from', 'country'];
+
+    function getCollections(cb, fail) {
         if (collCache) return cb(collCache);
         request(API_FILMS + '/api/films/collections', function (j) {
             collCache = j.collections || [];
             cb(collCache);
-        }, function (e) { Lampa.Noty.show(errText(e)); });
+        }, function (e) { if (fail) fail(e); else Lampa.Noty.show(errText(e)); });
     }
 
-    function getGenres(cb) {
+    function getGenres(cb, fail) {
         if (genreCache) return cb(genreCache);
         request(API_FILMS + '/api/films/genres', function (j) {
             genreCache = j.genres || [];
             cb(genreCache);
-        }, function (e) { Lampa.Noty.show(errText(e)); });
+        }, function (e) { if (fail) fail(e); else Lampa.Noty.show(errText(e)); });
+    }
+
+    function getCountries(cb, fail) {
+        if (countryCache) return cb(countryCache);
+        request(API_FILMS + '/api/films/countries', function (j) {
+            countryCache = j.countries || [];
+            cb(countryCache);
+        }, function (e) { if (fail) fail(e); else Lampa.Noty.show(errText(e)); });
     }
 
     function fileLabel(f, fl) {
@@ -1360,139 +1408,617 @@
         }, function (e) { Lampa.Noty.show(errText(e)); });
     }
 
-    /* ----------------------------------------------- Фильмы: компонент */
+    /* ------------------------------------- Фильмы: состояние фильтра, карточки */
 
-    function FilmsComponent(object) {
-        var self = this;
-        var scroll = new Lampa.Scroll({ mask: true, over: true, step: 250 });
-        var html = $('<div></div>');
-        var bar = $('<div class="ttv-bar"></div>');
-        var msg = $('<div class="ttv-msg"></div>');
-        var body = $('<div class="category-full"></div>');
-        var last = null;
-        var offset = 0;
-        var total = 0;
-        var loading = false;
-        var destroyed = false;
+    function csv(s) {
+        var a = s ? String(s).split(',') : [], out = [], i;
+        for (i = 0; i < a.length; i++) if (a[i] !== '') out.push(a[i]);
+        return out;
+    }
 
-        function poster(url) {
-            return url ? String(url).replace('/thumb/200/', '/thumb/500/') : './img/img_broken.svg';
+    function inList(arr, v) {
+        var i;
+        for (i = 0; i < arr.length; i++) if (String(arr[i]) === String(v)) return true;
+        return false;
+    }
+
+    function toggleIn(arr, v) {
+        var i;
+        for (i = 0; i < arr.length; i++) if (String(arr[i]) === String(v)) { arr.splice(i, 1); return; }
+        arr.push(String(v));
+    }
+
+    // из параметров активности — в плоское состояние (все значения строки, пусто = не задано)
+    function fstate(o) {
+        var s = { coll: o && o.coll ? String(o.coll) : 'all' }, i, v;
+        for (i = 0; i < FKEYS.length; i++) {
+            v = o ? o[FKEYS[i]] : '';
+            s[FKEYS[i]] = (v === undefined || v === null) ? '' : String(v);
         }
+        return s;
+    }
 
-        function card(f, first) {
-            var year = f.year ? String(f.year) : '';
-            var el = Lampa.Template.get('card', { title: f.name, release_year: year });
-            el.addClass('card--collection');
-            var img = el.find('.card__img')[0];
-            img.onload = function () { el.addClass('card--loaded'); };
-            img.onerror = function () { img.src = './img/img_broken.svg'; };
-            img.src = poster(f.poster);
-            var kp = parseFloat(f.kp_rating);
-            if (kp > 0) el.find('.card__view').append('<div class="card__vote">' + kp.toFixed(1) + '</div>');
+    function copyState(s) {
+        var o = {}, k;
+        for (k in s) if (s.hasOwnProperty(k)) o[k] = s[k];
+        return o;
+    }
 
-            el.on('hover:focus', function () { last = el[0]; scroll.update(el, true); });
-            el.on('hover:enter', function () { openFilm(f); });
-            body.append(el);
-            if (!first) { try { Lampa.Controller.collectionAppend(el); } catch (e) { /* ok */ } }
+    function hasFilters(st) {
+        var i;
+        for (i = 0; i < FKEYS.length; i++) if (st[FKEYS[i]] !== '') return true;
+        return false;
+    }
+
+    // ленты — только для «чистых» вкладок; любая подборка/сортировка/фильтр открывает сетку
+    function isLinesState(st) { return !!STD[st.coll] && !hasFilters(st); }
+
+    function findCol(cols, id) {
+        var i;
+        for (i = 0; i < cols.length; i++) if (cols[i].id === id) return cols[i];
+        return null;
+    }
+
+    function tabOf(coll, cols) {
+        var c;
+        if (STD[coll] || coll === 'fav') return coll;
+        c = findCol(cols, coll);
+        return c && c.category ? c.category : 'all';
+    }
+
+    function tabTitle(id) {
+        var i;
+        for (i = 0; i < TABS.length; i++) if (TABS[i].id === id) return TABS[i].title;
+        return id;
+    }
+
+    function collLabel(cols, id) {
+        var c;
+        if (STD[id] || id === 'fav') return tabTitle(id);
+        c = findCol(cols, id);
+        if (!c) return id;
+        return CAT_LABEL[c.category] ? c.title + ' · ' + CAT_LABEL[c.category] : c.title;
+    }
+
+    function orderLabel(st) {
+        var i, dir, lb = 'По умолчанию';
+        for (i = 0; i < ORDERS.length; i++) if (ORDERS[i].key === st.order) lb = ORDERS[i].label;
+        dir = ORDER_DIR[st.order] ? (st.order_dir || ORDER_DIR[st.order]) : '';
+        return lb + (dir ? (dir === 'asc' ? ' ↑' : ' ↓') : '');
+    }
+
+    function namesLabel(csvStr, list) {
+        var ids = csv(csvStr), names = [], i, k;
+        if (!ids.length) return 'любые';
+        for (i = 0; i < ids.length; i++) {
+            for (k = 0; k < list.length; k++) if (String(list[k].id) === ids[i]) names.push(list[k].name);
         }
+        return names.length && names.length <= 2 ? names.join(', ') : 'выбрано: ' + ids.length;
+    }
 
-        function finishFirst() {
-            self.activity.loader(false);
-            self.activity.toggle();
+    function yearLabel(st) {
+        var i;
+        if (!st.year_from && !st.year_to) return 'любой';
+        for (i = 1; i < YEARS.length; i++) if (YEARS[i].from === st.year_from && YEARS[i].to === st.year_to) return YEARS[i].label;
+        return (st.year_from || '…') + '–' + (st.year_to || '…');
+    }
+
+    function countryLabel(st) {
+        var a = csv(st.country);
+        if (!a.length) return 'любая';
+        return a.length <= 2 ? a.join(', ') : 'выбрано: ' + a.length;
+    }
+
+    function stateTitle(st, cols) {
+        var parts = [], i, k, c, gs;
+        if (st.coll !== 'all') parts.push(collLabel(cols, st.coll));
+        if (st.order) parts.push(orderLabel(st));
+        if (csv(st.genre_inc).length) {
+            gs = [];
+            for (i = 0; i < csv(st.genre_inc).length; i++) {
+                if (genreCache) for (k = 0; k < genreCache.length; k++) if (String(genreCache[k].id) === csv(st.genre_inc)[i]) gs.push(genreCache[k].name);
+            }
+            parts.push(gs.length ? gs.join(', ') : 'Жанры');
         }
+        if (st.year_from || st.year_to) parts.push(yearLabel(st));
+        if (st.rating_from) parts.push('рейтинг ' + st.rating_from + '+');
+        if (csv(st.country).length) parts.push(csv(st.country).join(', '));
+        c = parts.join(' · ');
+        return c || 'Торрент-Фильмы';
+    }
 
-        function more(first) {
-            if (loading || destroyed) return;
-            if (!first && offset >= total) return;
-            loading = true;
+    // состояние -> параметры запроса /api/films
+    function apiParams(st) {
+        var p = { collection: st.coll || 'all' };
+        if (st.order) {
+            p.order = st.order;
+            if (ORDER_DIR[st.order] && st.order_dir) p.order_dir = st.order_dir;
+        }
+        if (st.genre_inc) p.genre_inc = st.genre_inc;
+        if (st.genre_exc) p.genre_exc = st.genre_exc;
+        if (st.genre_combo === '1' && csv(st.genre_inc).length > 1) p.genre_combo = '1';
+        if (st.year_from) p.year_from = st.year_from;
+        if (st.year_to) p.year_to = st.year_to;
+        if (st.rating_from) p.rating_from = st.rating_from;
+        if (st.country) p.country = st.country;
+        return p;
+    }
 
-            var p = { collection: object.coll || 'all', limit: PAGE, skip: offset };
-            if (object.genre) p.genre_inc = object.genre;
+    // открыть состояние: replace — подменяет текущую страницу (фильтр), push — новая (кнопка «Ещё»)
+    function openState(st, push) {
+        getCollections(function (cols) {
+            var o = { url: '', component: COMP, page: 1, title: stateTitle(st, cols), coll: st.coll || 'all' }, i;
+            for (i = 0; i < FKEYS.length; i++) o[FKEYS[i]] = st[FKEYS[i]] || '';
+            if (push) Lampa.Activity.push(o);
+            else Lampa.Activity.replace(o);
+        });
+    }
 
-            request(API_FILMS + '/api/films' + qs(p), function (j) {
-                if (destroyed) return;
-                var list = j.films || [];
-                var i;
-                total = j.total || 0;
-                offset += list.length;
-                for (i = 0; i < list.length; i++) card(list[i], first);
-                loading = false;
-                if (first) {
-                    if (!list.length) msg.text('Ничего не найдено');
-                    finishFirst();
+    function poster(url) {
+        return url ? String(url).replace('/thumb/200/', '/thumb/500/') : './img/img_broken.svg';
+    }
+
+    // фильм сайта -> обычная карточка Лампы (вертикальный постер, оценка, год).
+    // id с префиксом, чтобы не пересекаться с TMDB-закладками/историей Лампы
+    function toCard(f) {
+        var kp = parseFloat(f.kp_rating), im = parseFloat(f.imdb_rating);
+        var p = poster(f.poster);
+        return {
+            id: 'ttv' + f.id,
+            title: f.name,
+            original_title: 'ttv:' + f.id,
+            release_date: f.year ? f.year + '-01-01' : '',
+            vote_average: kp > 0 ? kp : (im > 0 ? im : 0),
+            poster: p,
+            img: p,
+            background_image: p,
+            ttv_film: f
+        };
+    }
+
+    function toCards(films) {
+        var out = [], i;
+        for (i = 0; i < films.length; i++) out.push(toCard(films[i]));
+        return out;
+    }
+
+    var CARD_EVENTS = {
+        onEnter: function (target, d) { if (d && d.ttv_film) openFilm(d.ttv_film); },
+        onMenu: function () { }
+    };
+
+    function leftFilterOn() {
+        var v, tv = true;
+        try { tv = Lampa.Platform.screen('tv'); } catch (e) { tv = true; }
+        if (!tv) return false;
+        v = Lampa.Storage.get('ttvrun_left_filter', true);
+        return !(v === false || v === 'false');
+    }
+
+    /* ------------------------------------------- Фильмы: панель фильтров */
+
+    function backToContent() { try { Lampa.Controller.toggle('content'); } catch (e) { /* ok */ } }
+
+    function pickOne(title, items, st, onPick) {
+        Lampa.Select.show({
+            title: title,
+            items: items,
+            onBack: function () { filterMenu(st); },
+            onSelect: function (a) { onPick(a); }
+        });
+    }
+
+    // список с галочками: изменения применяются, когда панель закрыли
+    function pickMany(title, list, st, key, withCombo) {
+        var cur = csv(st[key]), combo = st.genre_combo === '1', changed = false, items = [], i;
+        if (withCombo) {
+            items.push({
+                title: 'Все выбранные сразу', subtitle: 'иначе — любой из выбранных',
+                checkbox: true, checked: combo,
+                onCheck: function (a) { combo = !!a.checked; changed = true; }
+            });
+        }
+        list.forEach(function (g) {
+            items.push({
+                title: g.name, checkbox: true, checked: inList(cur, g.id),
+                onCheck: function () { toggleIn(cur, g.id); changed = true; }
+            });
+        });
+        if (!list.length) items.push({ title: 'Список недоступен', noenter: true });
+        Lampa.Select.show({
+            title: title,
+            items: items,
+            onBack: function () {
+                var s2, other, keep = [];
+                if (!changed) return filterMenu(st);
+                s2 = copyState(st);
+                s2[key] = cur.join(',');
+                if (withCombo) s2.genre_combo = (combo && cur.length > 1) ? '1' : '';
+                // жанр не может быть сразу и в «включить», и в «исключить»
+                if (key === 'genre_inc' || key === 'genre_exc') {
+                    other = key === 'genre_inc' ? 'genre_exc' : 'genre_inc';
+                    csv(s2[other]).forEach(function (id) { if (!inList(cur, id)) keep.push(id); });
+                    s2[other] = keep.join(',');
                 }
-            }, function (e) {
-                if (destroyed) return;
-                loading = false;
-                if (first) { msg.text(errText(e)); finishFirst(); }
-                else Lampa.Noty.show(errText(e));
+                backToContent();
+                setTimeout(function () { openState(s2, false); }, 30);
+            }
+        });
+    }
+
+    function subMenu(act, st, cols, genres) {
+        var s2, items = [], i, tab = tabOf(st.coll, cols);
+
+        if (act === 'tab') {
+            for (i = 0; i < TABS.length; i++) {
+                if (TABS[i].id === 'fav' && !findCol(cols, 'fav')) continue;
+                items.push({ title: TABS[i].title, val: TABS[i].id, selected: tab === TABS[i].id && (STD[st.coll] || st.coll === 'fav') });
+            }
+            return pickOne('Раздел', items, st, function (a) {
+                s2 = copyState(st);
+                s2.coll = a.val;
+                openState(s2, false);
             });
         }
 
-        function replace(extra) {
-            var o = { url: '', title: 'Торрент-Фильмы', component: 'ttvrun_films', page: 1,
-                coll: object.coll || 'all', collName: object.collName || '', genre: object.genre || '', genreName: object.genreName || '' };
-            var k;
-            for (k in extra) if (extra.hasOwnProperty(k)) o[k] = extra[k];
-            Lampa.Activity.replace(o);
+        if (act === 'coll') {
+            items.push({ title: 'Все подборки', val: tab, selected: !!STD[st.coll] });
+            for (i = 0; i < cols.length; i++) {
+                if (cols[i].kind === 'extended' && cols[i].category === tab) {
+                    items.push({ title: cols[i].title, val: cols[i].id, selected: st.coll === cols[i].id });
+                }
+            }
+            return pickOne('Подборка', items, st, function (a) {
+                s2 = copyState(st);
+                s2.coll = a.val;
+                openState(s2, false);
+            });
         }
 
-        function pickCollection() {
+        if (act === 'order') {
+            for (i = 0; i < ORDERS.length; i++) items.push({ title: ORDERS[i].label, key: ORDERS[i].key, selected: st.order === ORDERS[i].key });
+            if (st.order && ORDER_DIR[st.order]) {
+                items.push({ title: 'Направление', separator: true });
+                items.push({
+                    title: (st.order_dir || ORDER_DIR[st.order]) === 'asc' ? 'По возрастанию ↑' : 'По убыванию ↓',
+                    subtitle: 'нажмите, чтобы сменить', dir: true
+                });
+            }
+            return pickOne('Сортировка', items, st, function (a) {
+                var d;
+                s2 = copyState(st);
+                if (a.dir) {
+                    d = (st.order_dir || ORDER_DIR[st.order]) === 'asc' ? 'desc' : 'asc';
+                    s2.order_dir = d === ORDER_DIR[st.order] ? '' : d;
+                } else {
+                    s2.order = a.key;
+                    s2.order_dir = '';
+                }
+                openState(s2, false);
+            });
+        }
+
+        if (act === 'genre_inc') return pickMany('Жанры', genres, st, 'genre_inc', true);
+        if (act === 'genre_exc') return pickMany('Исключить жанры', genres, st, 'genre_exc', false);
+
+        if (act === 'year') {
+            for (i = 0; i < YEARS.length; i++) {
+                items.push({ title: YEARS[i].label, idx: i, selected: YEARS[i].from === st.year_from && YEARS[i].to === st.year_to });
+            }
+            return pickOne('Год выпуска', items, st, function (a) {
+                s2 = copyState(st);
+                s2.year_from = YEARS[a.idx].from;
+                s2.year_to = YEARS[a.idx].to;
+                openState(s2, false);
+            });
+        }
+
+        if (act === 'rating') {
+            for (i = 0; i < RATINGS.length; i++) items.push({ title: RATINGS[i].label, val: RATINGS[i].val, selected: RATINGS[i].val === st.rating_from });
+            return pickOne('Рейтинг', items, st, function (a) {
+                s2 = copyState(st);
+                s2.rating_from = a.val;
+                openState(s2, false);
+            });
+        }
+
+        if (act === 'country') {
+            return getCountries(function (list) {
+                var l = [], k;
+                for (k = 0; k < list.length; k++) l.push({ id: list[k].name, name: list[k].name });
+                pickMany('Страна', l, st, 'country', false);
+            }, function () { pickMany('Страна', [], st, 'country', false); });
+        }
+
+        if (act === 'reset') {
+            s2 = copyState(st);
+            for (i = 0; i < FKEYS.length; i++) s2[FKEYS[i]] = '';
+            return openState(s2, false);
+        }
+    }
+
+    function filterMenu(st) {
+        getCollections(function (cols) {
+            function build(gs) {
+                var items = [], tab = tabOf(st.coll, cols);
+                items.push({ title: 'Раздел', subtitle: tabTitle(tab), act: 'tab' });
+                if (CAT_LABEL[tab]) items.push({ title: 'Подборка', subtitle: STD[st.coll] ? 'все' : collLabel(cols, st.coll), act: 'coll' });
+                items.push({ title: 'Сортировка', subtitle: orderLabel(st), act: 'order' });
+                items.push({ title: 'Жанры', subtitle: namesLabel(st.genre_inc, gs), act: 'genre_inc' });
+                items.push({ title: 'Исключить жанры', subtitle: namesLabel(st.genre_exc, gs), act: 'genre_exc' });
+                items.push({ title: 'Год выпуска', subtitle: yearLabel(st), act: 'year' });
+                items.push({ title: 'Рейтинг', subtitle: st.rating_from ? 'от ' + st.rating_from : 'любой', act: 'rating' });
+                items.push({ title: 'Страна', subtitle: countryLabel(st), act: 'country' });
+                if (hasFilters(st)) items.push({ title: 'Сбросить фильтры', act: 'reset' });
+                Lampa.Select.show({
+                    title: 'Фильтры',
+                    items: items,
+                    onBack: backToContent,
+                    onSelect: function (a) { setTimeout(function () { subMenu(a.act, st, cols, gs); }, 30); }
+                });
+            }
+            getGenres(build, function () { build([]); });
+        }, function (e) { Lampa.Noty.show(errText(e)); backToContent(); });
+    }
+
+    /* ------------------------------------------ Фильмы: общие хуки компонента */
+
+    var LIVE = [];   // живые экземпляры (чтобы кнопка в шапке знала, чей фильтр открывать)
+    var CUR = null;
+    var HEAD_BTN = null;
+
+    function liveFor(obj) {
+        var i;
+        if (!obj || !obj.activity) return null;
+        for (i = 0; i < LIVE.length; i++) if (LIVE[i].activity === obj.activity) return LIVE[i];
+        return null;
+    }
+
+    function syncHead(obj) {
+        CUR = (obj && obj.component === COMP) ? liveFor(obj) : null;
+        if (HEAD_BTN) { if (CUR) HEAD_BTN.css('display', ''); else HEAD_BTN.hide(); }
+    }
+
+    function register(comp) {
+        var baseDestroy = comp.destroy;
+        LIVE.push(comp);
+        comp.destroy = function () {
+            var i = LIVE.indexOf(comp);
+            if (i > -1) LIVE.splice(i, 1);
+            if (CUR === comp) syncHead(null);
+            if (baseDestroy) baseDestroy.call(comp);
+        };
+    }
+
+    // пустой экран с подсказкой (контроллер даёт пройти в меню, в шапку и открыть фильтры)
+    function emptyScreen(comp, text) {
+        var empty = new Lampa.Empty({ descr: text + '\nНажмите вправо — фильтры' });
+        Lampa.Activity.all().forEach(function (a) {
+            if (comp.activity === a.activity) {
+                a.activity.render().find('.activity__body > div')[0].appendChild(empty.render(true));
+            }
+        });
+        comp.start = function () {
+            Lampa.Controller.add('content', {
+                invisible: true,
+                toggle: function () { Lampa.Controller.clear(); },
+                left: function () { Lampa.Controller.toggle('menu'); },
+                right: function () { comp.filter(); },
+                enter: function () { comp.filter(); },
+                up: function () { Lampa.Controller.toggle('head'); },
+                back: function () { Lampa.Activity.backward(); }
+            });
+            Lampa.Controller.toggle('content');
+        };
+        comp.activity.loader(false);
+        comp.activity.toggle();
+    }
+
+    /* ------------------------------------------------ Фильмы: ленты (главная) */
+
+    // какие подборки показать лентами и какие подгружать по мере прокрутки
+    function homePlan(tab, cols) {
+        var by = { film: [], serial: [], animation: [] }, i, k, any, l, tails, rest = [];
+        for (i = 0; i < cols.length; i++) {
+            if (cols[i].kind === 'extended' && by[cols[i].category]) by[cols[i].category].push(cols[i]);
+        }
+        if (tab !== 'all') {
+            l = by[tab] || [];
+            return { first: l.slice(0, LINES_FIRST), rest: l.slice(LINES_FIRST) };
+        }
+        // «Все»: как на сайте — по две ленты из каждой категории, дальше по кругу
+        tails = [by.film.slice(2), by.serial.slice(2), by.animation.slice(2)];
+        for (k = 0; ; k++) {
+            any = false;
+            for (i = 0; i < tails.length; i++) if (tails[i][k]) { rest.push(tails[i][k]); any = true; }
+            if (!any) break;
+        }
+        return { first: by.film.slice(0, 2).concat(by.serial.slice(0, 2), by.animation.slice(0, 2)), rest: rest };
+    }
+
+    function lineData(c, tab, films) {
+        var title = c.title;
+        if (!films.length) return null;
+        if (tab === 'all' && c.category && CAT_LABEL[c.category]) title += ' · ' + CAT_LABEL[c.category];
+        return { title: title, results: toCards(films), more: true, coll: c.id, card_events: CARD_EVENTS };
+    }
+
+    // грузим ленты параллельно, порядок сохраняем; пустые отбрасываем
+    function loadLines(jobs, tab, cb) {
+        var out = [], left = jobs.length, fails = 0;
+        if (!left) return cb([], 0);
+
+        function done() {
+            var lines = [], i;
+            for (i = 0; i < out.length; i++) if (out[i]) lines.push(out[i]);
+            cb(lines, fails);
+        }
+
+        jobs.forEach(function (c, idx) {
+            request(API_FILMS + '/api/films' + qs({ collection: c.id, limit: LINE }), function (j) {
+                out[idx] = lineData(c, tab, j.films || []);
+                if (!--left) done();
+            }, function () {
+                fails++;
+                if (!--left) done();
+            });
+        });
+    }
+
+    function FilmsLines(object, st) {
+        var comp = new Lampa.InteractionMain(object);
+        var tab = st.coll;
+        var queue = [];
+
+        function loadMore(ok, fail) {
+            var jobs;
+            if (!queue.length) { comp.next = null; return fail(); }
+            jobs = queue.splice(0, LINES_STEP);
+            loadLines(jobs, tab, function (lines) {
+                if (!lines.length) return loadMore(ok, fail);
+                ok(lines);
+            });
+        }
+
+        comp.create = function () {
+            var self = this;
+            this.activity.loader(true);
             getCollections(function (cols) {
-                var items = [], i, c, t;
-                for (i = 0; i < cols.length; i++) {
-                    c = cols[i];
-                    if (c.kind === 'special') continue;
-                    t = c.title;
-                    if (c.kind === 'extended' && c.category && CAT_LABEL[c.category]) t = CAT_LABEL[c.category] + ' · ' + t;
-                    items.push({ title: t, val: c.id, selected: (object.coll || 'all') === c.id });
-                }
-                selectList('Раздел', items, function (a) { replace({ coll: a.val, collName: a.title }); });
-            });
-        }
-
-        function pickGenre() {
-            getGenres(function (gs) {
-                var items = [{ title: 'Любой жанр', val: '', selected: !object.genre }];
-                var i;
-                for (i = 0; i < gs.length; i++) {
-                    items.push({ title: gs[i].name, val: String(gs[i].id), selected: String(object.genre || '') === String(gs[i].id) });
-                }
-                selectList('Жанр', items, function (a) { replace({ genre: a.val, genreName: a.val ? a.title : '' }); });
-            });
-        }
-
-        this.create = function () {
-            addStyle();
-            self.activity.loader(true);
-            function setLast(el) { last = el; scroll.update($(el), true); }
-            addButton(bar, 'Раздел: ' + (object.collName || 'Все'), pickCollection, setLast);
-            addButton(bar, 'Жанр: ' + (object.genreName || 'любой'), pickGenre, setLast);
-            scroll.append(bar);
-            scroll.append(msg);
-            scroll.append(body);
-            scroll.onEnd = function () { more(false); };
-            html.append(scroll.render());
-            more(true);
+                var plan = homePlan(tab, cols);
+                var jobs = [];
+                if (tab === 'all' && findCol(cols, 'fav')) jobs.push({ id: 'fav', title: 'Избранное' });
+                jobs = jobs.concat(plan.first);
+                loadLines(jobs, tab, function (lines, fails) {
+                    if (!lines.length) {
+                        return self.empty(fails ? errText({ code: 'network_error' }) : 'Ничего не найдено');
+                    }
+                    queue = plan.rest;
+                    if (queue.length) comp.next = loadMore;
+                    self.build(lines);
+                });
+            }, function (e) { self.empty(errText(e)); });
             return this.render();
         };
 
-        this.start = function () {
-            if (Lampa.Activity.active().activity !== this.activity) return;
-            Lampa.Controller.add('content', makeController(scroll, function () { return last; }, function () {
-                Lampa.Activity.backward();
-            }));
-            Lampa.Controller.toggle('content');
+        comp.empty = function (text) {
+            emptyScreen(this, typeof text === 'string' ? text : 'Ничего не найдено');
         };
 
-        this.pause = function () { };
-        this.stop = function () { };
-        this.render = function () { return html; };
-        this.destroy = function () {
-            destroyed = true;
-            try { scroll.destroy(); } catch (e) { /* ok */ }
-            html.remove();
+        // «Ещё» в ленте -> вся подборка сеткой
+        comp.onMore = function (data) {
+            var s2 = fstate({ coll: data.coll });
+            openState(s2, true);
         };
+
+        comp.onAppend = function (line) {
+            line.onLeft = function () {
+                if (leftFilterOn()) comp.filter();
+                else Lampa.Controller.toggle('menu');
+            };
+        };
+
+        comp.filter = function () { filterMenu(st); };
+
+        register(comp);
+        return comp;
+    }
+
+    /* ------------------------------------------------ Фильмы: сетка (всё/подборка/фильтр) */
+
+    function FilmsGrid(object, st) {
+        var comp = new Lampa.InteractionCategory(object);
+        var baseStart = comp.start;
+
+        function page(obj, ok, fail) {
+            var p = apiParams(st);
+            p.limit = PAGE;
+            p.skip = ((obj.page || 1) - 1) * PAGE;
+            request(API_FILMS + '/api/films' + qs(p), function (j) {
+                var total = j.total || 0;
+                ok({ results: toCards(j.films || []), total_pages: Math.max(1, Math.ceil(total / PAGE)) });
+            }, fail);
+        }
+
+        comp.create = function () {
+            var self = this;
+            this.activity.loader(true);
+            page(object, function (data) {
+                if (!data.results.length) return self.empty();
+                self.build(data);
+            }, function (e) { self.empty(errText(e)); });
+            return this.render();
+        };
+
+        comp.empty = function (text) {
+            emptyScreen(this, typeof text === 'string' ? text : 'Ничего не найдено по выбранным фильтрам');
+        };
+
+        comp.nextPageReuest = function (obj, resolve, reject) {
+            page(obj, resolve, reject);
+        };
+
+        comp.cardRender = function (obj, element, card) {
+            card.onEnter = CARD_EVENTS.onEnter.bind(null, null, element);
+            card.onMenu = CARD_EVENTS.onMenu;
+        };
+
+        comp.start = function () {
+            baseStart.call(comp);
+            // ТВ: «влево» на самой левой карточке открывает фильтры (если включено в настройках)
+            try {
+                var c = Lampa.Controller.enabled();
+                if (c && c.name === 'content' && c.controller) {
+                    c.controller.left = function () {
+                        if (Navigator.canmove('left')) Navigator.move('left');
+                        else if (leftFilterOn()) comp.filter();
+                        else Lampa.Controller.toggle('menu');
+                    };
+                }
+            } catch (e) { /* ok */ }
+        };
+
+        comp.filter = function () { filterMenu(st); };
+        comp.onRight = comp.filter;
+
+        register(comp);
+        return comp;
+    }
+
+    // одна точка входа: чистая вкладка -> ленты, иначе -> сетка
+    function FilmsEntry(object) {
+        var st = fstate(object);
+        return isLinesState(st) ? FilmsLines(object, st) : FilmsGrid(object, st);
+    }
+
+    /* ------------------------------------------- кнопка фильтров в шапке Лампы */
+
+    function addHeadFilter() {
+        var anchor;
+        if ($('.ttv-head-filter').length) return;
+        HEAD_BTN = $('<div class="head__action selector ttv-head-filter">' +
+            '<svg height="36" viewBox="0 0 38 36" fill="none" xmlns="http://www.w3.org/2000/svg">' +
+            '<rect x="1.5" y="1.5" width="35" height="33" rx="1.5" stroke="currentColor" stroke-width="3"></rect>' +
+            '<rect x="7" y="8" width="24" height="3" rx="1.5" fill="currentColor"></rect>' +
+            '<rect x="7" y="16" width="24" height="3" rx="1.5" fill="currentColor"></rect>' +
+            '<rect x="7" y="25" width="24" height="3" rx="1.5" fill="currentColor"></rect>' +
+            '<circle cx="13.5" cy="17.5" r="3.5" fill="currentColor"></circle>' +
+            '<circle cx="23.5" cy="26.5" r="3.5" fill="currentColor"></circle>' +
+            '<circle cx="21.5" cy="9.5" r="3.5" fill="currentColor"></circle>' +
+            '</svg></div>');
+        HEAD_BTN.hide().on('hover:enter', function () { if (CUR && CUR.filter) CUR.filter(); });
+
+        anchor = $('.head .open--search').eq(0);
+        if (anchor.length) anchor.after(HEAD_BTN);
+        else $('.head .head__actions').eq(0).prepend(HEAD_BTN);
+
+        Lampa.Listener.follow('activity', function (e) {
+            if (e.type === 'start') syncHead(e.object);
+            else if (e.type === 'destroy' && CUR && e.object && CUR.activity === e.object.activity) syncHead(null);
+        });
+        // если Лампа при запуске сразу открыла наш раздел
+        setTimeout(function () {
+            try { syncHead(Lampa.Activity.active()); } catch (e) { /* ok */ }
+        }, 800);
     }
 
     /* ------------------------------------------------------ меню/настройки */
@@ -1558,6 +2084,7 @@
         catsCache = null;
         collCache = null;
         genreCache = null;
+        countryCache = null;
         EPG.d = null;
         EPG.t = 0;
         SCHED = {};
@@ -1623,14 +2150,20 @@
             field: { name: 'Выйти из аккаунта', description: 'Воркер забудет сессию и пароль' },
             onChange: logoutFlow
         });
+        Lampa.SettingsApi.addParam({
+            component: 'ttvrun',
+            param: { name: 'ttvrun_left_filter', type: 'trigger', 'default': true },
+            field: { name: 'Фильтры по «влево» (ТВ)', description: 'В разделе «Торрент-Фильмы» нажатие «влево» на самой левой карточке открывает фильтры. Выключи, если нужно, чтобы там открывалось меню Лампы' }
+        });
     }
 
     function start() {
         Lampa.Component.add('ttvrun_tv', ChannelsComponent);
         Lampa.Component.add('ttvrun_epg', EpgComponent);
-        Lampa.Component.add('ttvrun_films', FilmsComponent);
+        Lampa.Component.add(COMP, FilmsEntry);
         addSettings();
         addMenu();
+        addHeadFilter();
     }
 
     if (window.appready) start();
