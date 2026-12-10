@@ -2,6 +2,8 @@
  * ttvrun.js — Торрент-ТВ (ttvrun.one / inwebview.com / streamoteka.com) для Lampa
  * ТВ-каналы + фильмы/сериалы (ленты как в Лампе, фильтры и сортировка в боковой панели). Cookies не хранятся в Lampa. ES5 (Chromium 38).
  *
+ * Поиск: вкладка «Торрент-ТВ» в общем поиске Лампы (фильмы, каналы, записи передач).
+ *
  * Все запросы идут через воркер ttvrun-worker.js (адрес зашит ниже в WORKER, ключа нет).
  * Настройки → «Торрент-ТВ»: «Войти в аккаунт» / «Выйти из аккаунта» — плагин отправляет почту
  * и пароль воркеру (POST /login), воркер входит на сайт и держит сессию. В Lampa пароль не хранится.
@@ -12,7 +14,7 @@
     if (window.ttvrun_plugin_loaded) return;
     window.ttvrun_plugin_loaded = true;
 
-    var VERSION = '1.6.0';
+    var VERSION = '1.7.0';
     var WORKER = 'https://ttvrun.kiro41032.workers.dev';
     var API_TV = 'https://inwebview.com';
     var API_MAIN = 'https://ttvrun.one';
@@ -40,6 +42,24 @@
     }
 
     function trim(s) { return String(s || '').replace(/^\s+|\s+$/g, ''); }
+
+    // небольшой кэш в хранилище Лампы (переживает перезапуск): подборки, жанры, страны
+    function pget(key, ttl) {
+        var v, o;
+        try {
+            v = Lampa.Storage.get(key, '');
+            o = typeof v === 'string' ? JSON.parse(v) : v;
+        } catch (e) { o = null; }
+        return (o && o.t && o.d && new Date().getTime() - o.t < ttl) ? o.d : null;
+    }
+
+    function pset(key, d) {
+        try { Lampa.Storage.set(key, JSON.stringify({ t: new Date().getTime(), d: d })); } catch (e) { /* ok */ }
+    }
+
+    function pdel(key) {
+        try { Lampa.Storage.set(key, ''); } catch (e) { /* ok */ }
+    }
 
     function withProxy(url) {
         return WORKER + '/?url=' + encodeURIComponent(url);
@@ -105,7 +125,7 @@
         }, false, { dataType: 'text', timeout: 20000 });
     }
 
-    function request(url, ok, fail) {
+    function rawRequest(url, ok, fail) {
         var full = withProxy(url);
         var done = false;
 
@@ -135,6 +155,63 @@
             try { nativeGet(full, good, bad); return; } catch (e2) { /* fallback to XHR */ }
         }
         xhrGet(full, good, bad);
+    }
+
+    /* ------------------------------------------ очередь, кэш, дедупликация */
+
+    var MAX_PAR = 4;          // одновременных запросов к воркеру: больше — старый ТВ только захлёбывается
+    var CACHE = {};
+    var CACHE_N = 0;
+    var WAIT = {};
+    var QUEUE = [];
+    var ACTIVE = 0;
+
+    function pump() {
+        var job;
+        while (ACTIVE < MAX_PAR && QUEUE.length) {
+            job = QUEUE.shift();
+            ACTIVE++;
+            job();
+        }
+    }
+
+    // opt.ttl — держать ответ в памяти (мс), одинаковые запросы в полёте склеиваются;
+    // opt.hi — вне очереди (действия пользователя: открыть фильм, запустить канал, поиск)
+    function request(url, ok, fail, opt) {
+        var ttl = opt && opt.ttl ? opt.ttl : 0;
+        var hit = ttl ? CACHE[url] : null;
+        var job;
+
+        if (hit && new Date().getTime() - hit.t < ttl) {
+            setTimeout(function () { ok(hit.d); }, 0);
+            return;
+        }
+        if (ttl && WAIT[url]) { WAIT[url].push([ok, fail]); return; }
+        if (ttl) WAIT[url] = [[ok, fail]];
+
+        job = function () {
+            rawRequest(url, function (d) {
+                var w = (ttl && WAIT[url]) || [[ok, fail]], i;
+                ACTIVE--;
+                if (ttl) {
+                    delete WAIT[url];
+                    if (CACHE_N > 80) { CACHE = {}; CACHE_N = 0; }
+                    if (!CACHE[url]) CACHE_N++;
+                    CACHE[url] = { t: new Date().getTime(), d: d };
+                }
+                pump();
+                for (i = 0; i < w.length; i++) w[i][0](d);
+            }, function (e) {
+                var w = (ttl && WAIT[url]) || [[ok, fail]], i;
+                ACTIVE--;
+                if (ttl) delete WAIT[url];
+                pump();
+                for (i = 0; i < w.length; i++) w[i][1](e);
+            });
+        };
+
+        if (opt && opt.hi) QUEUE.unshift(job); else QUEUE.push(job);
+        pump();
     }
 
     /* ----------------------------------------------------------------- CSS */
@@ -237,6 +314,8 @@
             '.ttv-epg__row.focus .ttv-epg__bar{background:rgba(0,0,0,.15)}' +
             '.ttv-epg__bar>div{height:.25em;min-height:3px;background:#e8453c}' +
             '.ttv-mobile .ttv-chan__fav{top:.3em;left:.4em}' +
+            'img.card__img[src*="ttvrun.one/uploads/"]{object-fit:contain;background:#20242c;padding:10%;box-sizing:border-box}' +
+            'img.card__img[src*="ttvrun.one/uploads/"][src$="#dk"]{background:#e8eaee}' +
             '</style>');
     }
 
@@ -539,7 +618,7 @@
             if (!j.source) return fail({ code: 'state_error' });
             STREAM[ch.id] = { t: new Date().getTime(), url: j.source };
             ok(j.source);
-        }, fail);
+        }, fail, { hi: true });
     }
 
     // плеер просит адрес канала синхронно, поэтому если в кэше нет — ждём ответ (обычно канал уже подгружен заранее)
@@ -1251,9 +1330,13 @@
     var genreCache = null;
     var countryCache = null;
 
-    var LINE = 20;          // карточек в ленте
-    var LINES_FIRST = 6;    // сколько лент сразу на вкладке категории
+    var LINE = 14;          // карточек в ленте (дальше — кнопка «Ещё» и сетка)
+    var LINES_FIRST = 3;    // сколько лент сразу на вкладке категории: быстрее первый экран
     var LINES_STEP = 3;     // сколько лент подгружать при прокрутке вниз
+    var LINE_TTL = 600000;  // ленты держим в памяти 10 минут
+    var PAGE_TTL = 300000;  // страницы сетки — 5 минут
+    var META_TTL = 1800000; // подборки в хранилище — 30 минут
+    var DICT_TTL = 86400000; // жанры и страны — сутки
     var COMP = 'ttvrun_films';
 
     var CAT_LABEL = { film: 'Фильмы', serial: 'Сериалы', animation: 'Мультфильмы' };
@@ -1304,25 +1387,37 @@
     var FKEYS = ['order', 'order_dir', 'genre_inc', 'genre_exc', 'genre_combo', 'year_from', 'year_to', 'rating_from', 'country'];
 
     function getCollections(cb, fail) {
+        var c;
         if (collCache) return cb(collCache);
+        c = pget('ttvrun_c_coll', META_TTL);
+        if (c) { collCache = c; return cb(collCache); }
         request(API_FILMS + '/api/films/collections', function (j) {
             collCache = j.collections || [];
+            pset('ttvrun_c_coll', collCache);
             cb(collCache);
         }, function (e) { if (fail) fail(e); else Lampa.Noty.show(errText(e)); });
     }
 
     function getGenres(cb, fail) {
+        var c;
         if (genreCache) return cb(genreCache);
+        c = pget('ttvrun_c_genre', DICT_TTL);
+        if (c) { genreCache = c; return cb(genreCache); }
         request(API_FILMS + '/api/films/genres', function (j) {
             genreCache = j.genres || [];
+            pset('ttvrun_c_genre', genreCache);
             cb(genreCache);
         }, function (e) { if (fail) fail(e); else Lampa.Noty.show(errText(e)); });
     }
 
     function getCountries(cb, fail) {
+        var c;
         if (countryCache) return cb(countryCache);
+        c = pget('ttvrun_c_country', DICT_TTL);
+        if (c) { countryCache = c; return cb(countryCache); }
         request(API_FILMS + '/api/films/countries', function (j) {
             countryCache = j.countries || [];
+            pset('ttvrun_c_country', countryCache);
             cb(countryCache);
         }, function (e) { if (fail) fail(e); else Lampa.Noty.show(errText(e)); });
     }
@@ -1405,7 +1500,7 @@
         Lampa.Noty.show('Загрузка…');
         request(API_FILMS + '/api/films/' + f.id + '/files', function (j) {
             chooseFile(f, j.files || []);
-        }, function (e) { Lampa.Noty.show(errText(e)); });
+        }, function (e) { Lampa.Noty.show(errText(e)); }, { hi: true });
     }
 
     /* ------------------------------------- Фильмы: состояние фильтра, карточки */
@@ -1554,8 +1649,15 @@
         });
     }
 
+    // по умолчанию маленькие постеры (200px): на старых ТВ 500px-картинки сильно тормозят и жрут память
+    function hqPosters() {
+        var v = Lampa.Storage.get('ttvrun_hq_posters', false);
+        return v === true || v === 'true';
+    }
+
     function poster(url) {
-        return url ? String(url).replace('/thumb/200/', '/thumb/500/') : './img/img_broken.svg';
+        if (!url) return './img/img_broken.svg';
+        return hqPosters() ? String(url).replace('/thumb/200/', '/thumb/500/') : String(url);
     }
 
     // фильм сайта -> обычная карточка Лампы (вертикальный постер, оценка, год).
@@ -1826,14 +1928,14 @@
             l = by[tab] || [];
             return { first: l.slice(0, LINES_FIRST), rest: l.slice(LINES_FIRST) };
         }
-        // «Все»: как на сайте — по две ленты из каждой категории, дальше по кругу
-        tails = [by.film.slice(2), by.serial.slice(2), by.animation.slice(2)];
+        // «Все»: по одной ленте из каждой категории (быстрый первый экран), дальше по кругу
+        tails = [by.film.slice(1), by.serial.slice(1), by.animation.slice(1)];
         for (k = 0; ; k++) {
             any = false;
             for (i = 0; i < tails.length; i++) if (tails[i][k]) { rest.push(tails[i][k]); any = true; }
             if (!any) break;
         }
-        return { first: by.film.slice(0, 2).concat(by.serial.slice(0, 2), by.animation.slice(0, 2)), rest: rest };
+        return { first: by.film.slice(0, 1).concat(by.serial.slice(0, 1), by.animation.slice(0, 1)), rest: rest };
     }
 
     function lineData(c, tab, films) {
@@ -1861,7 +1963,7 @@
             }, function () {
                 fails++;
                 if (!--left) done();
-            });
+            }, { ttl: c.id === 'fav' ? 0 : LINE_TTL });
         });
     }
 
@@ -1936,7 +2038,7 @@
             request(API_FILMS + '/api/films' + qs(p), function (j) {
                 var total = j.total || 0;
                 ok({ results: toCards(j.films || []), total_pages: Math.max(1, Math.ceil(total / PAGE)) });
-            }, fail);
+            }, fail, { ttl: (st.order === 'random' || st.coll === 'fav') ? 0 : PAGE_TTL });
         }
 
         comp.create = function () {
@@ -2021,6 +2123,220 @@
         }, 800);
     }
 
+    /* ---------------------------------------------------------------- поиск */
+
+    // Вкладка «Торрент-ТВ» в общем поиске Лампы. Как на сайте: один запрос — три списка
+    // (фильмы и сериалы, телеканалы, записи передач), каждый отдельной лентой.
+    var SEARCH_N = 24;
+    var SEARCH_TTL = 120000;
+    var searchSeq = 0;
+
+    function wrapText(str, n, max) {
+        var w = String(str || '').split(/\s+/), out = [], cur = '', i, more = false;
+        for (i = 0; i < w.length; i++) {
+            if (!w[i]) continue;
+            if (w[i].length > n) w[i] = w[i].substr(0, n - 1) + '\u2026';
+            if (cur && (cur + ' ' + w[i]).length > n) {
+                out.push(cur);
+                cur = w[i];
+                if (out.length >= max) { more = true; cur = ''; break; }
+            } else cur = cur ? cur + ' ' + w[i] : w[i];
+        }
+        if (cur && out.length < max) out.push(cur);
+        if (more && out.length) out[out.length - 1] = out[out.length - 1].replace(/\s*\u2026?$/, '') + '\u2026';
+        return out;
+    }
+
+    // у записей и каналов без логотипа нет картинки — рисуем постер сами (SVG, без запросов в сеть)
+    function textPoster(big, small, name) {
+        var lines = wrapText(name, 15, 4), svg, i, y = 190;
+        svg = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="300" viewBox="0 0 200 300">' +
+            '<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#323847"/>' +
+            '<stop offset="1" stop-color="#171a21"/></linearGradient></defs>' +
+            '<rect width="200" height="300" fill="url(#g)"/>' +
+            '<text x="16" y="58" fill="#ffffff" font-family="sans-serif" font-size="30" font-weight="bold">' + esc(big) + '</text>' +
+            '<text x="16" y="84" fill="#ffffff" fill-opacity="0.65" font-family="sans-serif" font-size="15">' + esc(small) + '</text>' +
+            '<rect x="16" y="150" width="40" height="3" fill="#e8453c"/>';
+        for (i = 0; i < lines.length; i++, y += 24) {
+            svg += '<text x="16" y="' + y + '" fill="#ffffff" fill-opacity="0.9" font-family="sans-serif" font-size="18">' + esc(lines[i]) + '</text>';
+        }
+        svg += '</svg>';
+        return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    }
+
+    function chanCard(ch) {
+        var p = ch.logo ? ch.logo + (ch.logo_tone === 'dark' ? '#dk' : '') : textPoster('ТВ', '', ch.name);
+        return {
+            id: 'ttvc' + ch.id,
+            title: ch.name,
+            original_title: 'ttvc:' + ch.id,
+            release_date: '',
+            vote_average: 0,
+            poster: p,
+            img: p,
+            background_image: p,
+            ttv_ch: ch
+        };
+    }
+
+    // запись можно открыть, если она есть в архиве или передача идёт прямо сейчас
+    function recPlayable(r, now) {
+        return r.record_id > 0 || (r.time_begin <= now && r.etime > now);
+    }
+
+    function recCard(r, now) {
+        var live = r.time_begin <= now && r.etime > now;
+        var p = textPoster(live ? 'Сейчас' : fmtHM(r.time_begin), live ? fmtHM(r.time_begin) + ' \u2013 ' + fmtHM(r.etime) : dayLabel(r.time_begin), r.channel_name);
+        return {
+            id: 'ttvr' + r.record_id + '_' + r.channel_id + '_' + r.time_begin,
+            title: ptitle(r.name),
+            original_title: 'ttvr:' + r.record_id,
+            release_date: '',
+            vote_average: 0,
+            poster: p,
+            img: p,
+            background_image: p,
+            ttv_rec: r
+        };
+    }
+
+    function recCards(list) {
+        var out = [], now = nowSec(), i;
+        for (i = 0; i < list.length; i++) if (recPlayable(list[i], now)) out.push(recCard(list[i], now));
+        return out;
+    }
+
+    function chanCards(list) {
+        var out = [], i;
+        for (i = 0; i < list.length; i++) if (!list[i].adult) out.push(chanCard(list[i]));
+        return out;
+    }
+
+    // запись из архива: ключ доступа берём из адреса потока канала (как делает плеер сайта)
+    function playRecord(r) {
+        var now = nowSec();
+        var ch = { id: r.channel_id, name: r.channel_name, epg_id: r.system_id };
+        if (r.time_begin <= now && r.etime > now) return playChannels([ch], 0);
+        Lampa.Noty.show('Загрузка…');
+        getStream(ch, function (url) {
+            var m = /\/([0-9a-f]{32,64})\/playlist\.m3u8/.exec(url), u;
+            if (!m) return Lampa.Noty.show('Не удалось получить ключ архива');
+            u = 'https://tapitv.com/archive.m3u8' + qs({ channel_id: r.system_id, btime: r.time_begin, etime: r.etime, token: m[1] });
+            Lampa.Player.play({ url: u, title: ptitle(r.name) + ' \u00b7 ' + r.channel_name });
+        }, function (e) { Lampa.Noty.show(errText(e)); });
+    }
+
+    function pickCard(d) {
+        if (!d) return;
+        if (d.ttv_film) openFilm(d.ttv_film);
+        else if (d.ttv_ch) playChannels([d.ttv_ch], 0);
+        else if (d.ttv_rec) playRecord(d.ttv_rec);
+    }
+
+    function runSearch(q, done) {
+        var my = ++searchSeq, left = 3, fails = 0, lastErr = null;
+        var res = { f: [], c: [], ct: 0, r: [] };
+
+        function fin() {
+            var out = [], cc, rc, fc;
+            if (--left) return;
+            if (my !== searchSeq) return;     // уже ищут другое слово
+            if (fails === 3) Lampa.Noty.show(errText(lastErr));
+            fc = toCards(res.f);
+            cc = chanCards(res.c);
+            rc = recCards(res.r);
+            if (fc.length) out.push({ title: 'Фильмы и сериалы', results: fc, more: res.f.length >= SEARCH_N, ttv_kind: 'films', ttv_q: q, card_events: CARD_EVENTS });
+            if (cc.length) out.push({ title: 'Телеканалы', results: cc, more: res.ct > res.c.length, ttv_kind: 'chan', ttv_q: q });
+            if (rc.length) out.push({ title: 'Записи передач', results: rc, more: res.r.length >= SEARCH_N, ttv_kind: 'epg', ttv_q: q });
+            done(out);
+        }
+
+        function bad(e) { fails++; lastErr = e; fin(); }
+
+        request(API_TV + '/api/films/search' + qs({ q: q, page: 1, page_size: SEARCH_N }),
+            function (j) { res.f = j.films || []; fin(); }, bad, { ttl: SEARCH_TTL, hi: true });
+        request(API_TV + '/api/channels' + qs({ search: q, limit: SEARCH_N }),
+            function (j) { res.c = j.channels || []; res.ct = j.total || 0; fin(); }, bad, { ttl: SEARCH_TTL, hi: true });
+        request(API_TV + '/api/epg/search' + qs({ q: q, page: 1, page_size: SEARCH_N }),
+            function (j) { res.r = j.results || []; fin(); }, bad, { ttl: SEARCH_TTL, hi: true });
+    }
+
+    // «Ещё» из результатов поиска: полный список фильмов или записей сеткой
+    function SearchGrid(object) {
+        var comp = new Lampa.InteractionCategory(object);
+        var SIZE = 48;
+
+        function page(obj, ok, fail) {
+            var pg = obj.page || 1;
+            if (object.kind === 'epg') {
+                request(API_TV + '/api/epg/search' + qs({ q: object.q, page: pg, page_size: SIZE }), function (j) {
+                    var l = j.results || [];
+                    ok({ results: recCards(l), total_pages: l.length >= SIZE ? pg + 1 : pg });
+                }, fail, { ttl: PAGE_TTL, hi: true });
+            } else {
+                request(API_TV + '/api/films/search' + qs({ q: object.q, page: pg, page_size: SIZE }), function (j) {
+                    var l = j.films || [];
+                    ok({ results: toCards(l), total_pages: l.length >= SIZE ? pg + 1 : pg });
+                }, fail, { ttl: PAGE_TTL, hi: true });
+            }
+        }
+
+        comp.create = function () {
+            var self = this;
+            this.activity.loader(true);
+            page(object, function (data) {
+                if (!data.results.length) return self.empty();
+                self.build(data);
+            }, function (e) { Lampa.Noty.show(errText(e)); self.empty(); });
+            return this.render();
+        };
+
+        comp.nextPageReuest = function (obj, resolve, reject) { page(obj, resolve, reject); };
+
+        comp.cardRender = function (obj, element, card) {
+            card.onEnter = function () { pickCard(element); };
+            card.onMenu = function () { };
+        };
+
+        return comp;
+    }
+
+    function addSearch() {
+        if (!Lampa.Search || typeof Lampa.Search.addSource !== 'function') return;
+        addStyle();
+        Lampa.Search.addSource({
+            title: 'Торрент-ТВ',
+            search: function (params, oncomplete) {
+                var q = '';
+                try { q = decodeURIComponent(params.query || ''); } catch (e) { q = String(params.query || ''); }
+                q = trim(q);
+                if (q.length < 2) return oncomplete([]);
+                runSearch(q, oncomplete);
+            },
+            onCancel: function () { searchSeq++; },
+            onSelect: function (p, close) {
+                var d = p.item_data || p.element;
+                close();
+                setTimeout(function () { pickCard(d); }, 60);
+            },
+            onMore: function (p, close) {
+                var d = p.data || {}, q = d.ttv_q || p.query || '';
+                close();
+                setTimeout(function () {
+                    if (d.ttv_kind === 'chan') {
+                        Lampa.Activity.push({ url: '', title: 'Телеканалы: ' + q, component: 'ttvrun_tv', page: 1, q: q });
+                    } else {
+                        Lampa.Activity.push({
+                            url: '', title: (d.ttv_kind === 'epg' ? 'Записи: ' : 'Фильмы: ') + q,
+                            component: 'ttvrun_search', page: 1, kind: d.ttv_kind, q: q
+                        });
+                    }
+                }, 60);
+            },
+            params: { lazy: true, align_left: true, card_events: { onMenu: function () { } } }
+        });
+    }
+
     /* ------------------------------------------------------ меню/настройки */
 
     function addMenu() {
@@ -2092,6 +2408,11 @@
         INFO = {};
         AUTH = {};
         GUIDE = {};
+        CACHE = {};
+        CACHE_N = 0;
+        pdel('ttvrun_c_coll');
+        pdel('ttvrun_c_genre');
+        pdel('ttvrun_c_country');
     }
 
     function loginFlow() {
@@ -2155,13 +2476,20 @@
             param: { name: 'ttvrun_left_filter', type: 'trigger', 'default': true },
             field: { name: 'Фильтры по «влево» (ТВ)', description: 'В разделе «Торрент-Фильмы» нажатие «влево» на самой левой карточке открывает фильтры. Выключи, если нужно, чтобы там открывалось меню Лампы' }
         });
+        Lampa.SettingsApi.addParam({
+            component: 'ttvrun',
+            param: { name: 'ttvrun_hq_posters', type: 'trigger', 'default': false },
+            field: { name: 'Крупные постеры', description: 'Грузить постеры фильмов в 500px вместо 200px. Чётче, но заметно медленнее на старых ТВ' }
+        });
     }
 
     function start() {
         Lampa.Component.add('ttvrun_tv', ChannelsComponent);
         Lampa.Component.add('ttvrun_epg', EpgComponent);
         Lampa.Component.add(COMP, FilmsEntry);
+        Lampa.Component.add('ttvrun_search', SearchGrid);
         addSettings();
+        addSearch();
         addMenu();
         addHeadFilter();
     }
