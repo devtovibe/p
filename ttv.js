@@ -14,7 +14,7 @@
     if (window.ttvrun_plugin_loaded) return;
     window.ttvrun_plugin_loaded = true;
 
-    var VERSION = '1.7.5';
+    var VERSION = '1.7.6';
     var WORKER = 'https://ttvrun.kiro41032.workers.dev';
     var API_TV = 'https://inwebview.com';
     var API_MAIN = 'https://ttvrun.one';
@@ -347,6 +347,8 @@
             '.ttv-epg__row.focus .ttv-epg__bar{background:rgba(0,0,0,.15)}' +
             '.ttv-epg__bar>div{height:.25em;min-height:3px;background:#e8453c}' +
             '.ttv-mobile .ttv-chan__fav{top:.3em;left:.4em}' +
+            '.ttv-fav{position:absolute;top:.5em;right:.5em;z-index:3;width:2.2em;height:2.2em;border-radius:.6em;background:#e8453c;color:#fff;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center;box-shadow:0 .1em .4em rgba(0,0,0,.5);pointer-events:none}' +
+            '.ttv-fav svg{width:60%;height:60%;display:block}' +
             'img.card__img[src*="ttvrun.one/uploads/"]{object-fit:contain;background:#20242c;padding:10%;box-sizing:border-box}' +
             'img.card__img[src*="ttvrun.one/uploads/"][src$="#dk"]{background:#e8eaee}' +
             '</style>');
@@ -1770,6 +1772,7 @@
             FAVS[f.id] = state;
             f.fav = state;
             noty(state ? 'Добавлено в избранное' : 'Убрано из избранного');
+            scanMarks(true);
             if (done) done(state);
         }, function (e) {
             noty(errText(e));
@@ -1847,6 +1850,49 @@
         y = c.querySelector('.card__age');
         if (!t) return null;
         return FILM_BY_KEY[filmKey(t.textContent, y ? y.textContent : '')] || FILM_BY_KEY[filmKey(t.textContent, '')] || null;
+    }
+
+    /* ------------------------------ Фильмы: значок «в избранном» на карточках */
+
+    var HEART = '<svg viewBox="0 0 24 24" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>';
+
+    function markCard(c, force) {
+        var f, b, host, on;
+        if (!force && c.__ttvDone) return;
+        f = filmFromTarget(c);
+        if (!f) return;
+        c.__ttvDone = 1;
+        on = filmFav(f);
+        b = c.querySelector('.ttv-fav');
+        if (on && !b) {
+            host = c.querySelector('.card__view') || c;
+            b = document.createElement('div');
+            b.className = 'ttv-fav';
+            b.innerHTML = HEART;
+            host.appendChild(b);
+        } else if (!on && b && b.parentNode) {
+            b.parentNode.removeChild(b);
+        }
+    }
+
+    function scanMarks(force) {
+        var list, i;
+        try {
+            list = document.querySelectorAll('.card');
+            for (i = 0; i < list.length; i++) markCard(list[i], force);
+        } catch (e) { /* ok */ }
+    }
+
+    function addFavMarks() {
+        var timer = 0;
+        if (window.ttvrun_marks) return;
+        window.ttvrun_marks = true;
+        if (!window.MutationObserver) return;
+        new MutationObserver(function () {
+            if (timer) return;
+            timer = setTimeout(function () { timer = 0; scanMarks(false); }, 150);
+        }).observe(document.body, { childList: true, subtree: true });
+        scanMarks(false);
     }
 
     function addTouchLong() {
@@ -2814,6 +2860,7 @@
         addHeadFilter();
         addEdgeFilter();
         addTouchLong();
+        addFavMarks();
     }
 
     if (window.appready) start();
