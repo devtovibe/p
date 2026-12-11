@@ -104,12 +104,15 @@
 
     /* -------------------------------------------------------------- network */
 
+    var LASTX = '';   // заголовок X-TTV последнего ответа воркера (кэш/время сайта) — для диагностики
+
     function xhrGet(url, good, bad) {
         var x = new XMLHttpRequest();
         x.open('GET', url, true);
         x.timeout = 20000;
         x.setRequestHeader('Accept', 'application/json');
         x.onload = function () {
+            try { LASTX = x.getResponseHeader('X-TTV') || ''; } catch (e) { LASTX = ''; }
             if (x.status >= 200 && x.status < 300) good(x.responseText);
             else bad(codeFrom(x.responseText) || ('http_' + x.status), x.status);
         };
@@ -163,7 +166,8 @@
 
     function tlog(url, t0, bad) {
         var u = String(url).replace(/^https?:\/\/[^\/]+/, '').replace(/\?.*$/, '');
-        TLOG.push({ t: new Date().getTime(), ms: new Date().getTime() - t0, u: u, bad: !!bad });
+        TLOG.push({ t: new Date().getTime(), ms: new Date().getTime() - t0, u: u, bad: !!bad, h: LASTX });
+        LASTX = '';
         if (TLOG.length > 60) TLOG.shift();
     }
 
@@ -179,7 +183,7 @@
         for (i = 0; i < TLOG.length; i++) if (TLOG[i].t >= since) l.push(TLOG[i]);
         l.sort(function (a, b) { return b.ms - a.ms; });
         e = [];
-        for (i = 0; i < l.length && i < 4; i++) e.push(l[i].u + ' ' + l[i].ms + (l[i].bad ? ' (ошибка)' : ''));
+        for (i = 0; i < l.length && i < 4; i++) e.push(l[i].u + ' ' + l[i].ms + (l[i].bad ? ' (ошибка)' : '') + (l[i].h ? ' [' + l[i].h + ']' : ''));
         Lampa.Noty.show(label + ': ' + (new Date().getTime() - since) + ' мс. Запросов: ' + l.length + '. Медленные: ' + e.join('; '));
     }
 
@@ -215,6 +219,7 @@
 
         job = function () {
             var t0 = new Date().getTime();
+            LASTX = '';
             rawRequest(url, function (d) {
                 var w = (ttl && WAIT[url]) || [[ok, fail]], i;
                 tlog(url, t0);
@@ -1359,6 +1364,7 @@
 
     var LINE = 14;          // карточек в ленте (дальше — кнопка «Ещё» и сетка)
     var LINES_FIRST = 3;    // сколько лент сразу на вкладке категории: быстрее первый экран
+    var BG_BATCHES = 2;     // сколько пачек лент догружать в фоне сразу после первого экрана
     var LINES_STEP = 3;     // сколько лент подгружать при прокрутке вниз
     var LINE_TTL = 600000;  // ленты держим в памяти 10 минут
     var PAGE_TTL = 300000;  // страницы сетки — 5 минут
@@ -2050,6 +2056,26 @@
         var comp = new Lampa.InteractionMain(object);
         var tab = st.coll;
         var queue = [];
+        var dead = false;
+        var origDestroy = comp.destroy;
+
+        comp.destroy = function () {
+            dead = true;
+            return origDestroy ? origDestroy.apply(this, arguments) : undefined;
+        };
+
+        // как в Лампе: после первого экрана ленты ниже догружаются сами, в фоне, не дожидаясь прокрутки.
+        // n — сколько пачек подгрузить заранее; дальше (если лент ещё много) работает обычная подгрузка по прокрутке
+        function background(n) {
+            var jobs;
+            if (dead || !queue.length) return;
+            if (n <= 0 || typeof comp.append !== 'function') { comp.next = loadMore; return; }
+            jobs = queue.splice(0, LINES_STEP);
+            loadLines(jobs, tab, function () { background(n - 1); }, function (line) {
+                if (dead) return;
+                try { comp.append(line); } catch (e) { /* ok */ }
+            });
+        }
 
         function loadMore(ok, fail) {
             var jobs;
@@ -2093,8 +2119,8 @@
                         return self.empty(fails ? errText({ code: 'network_error' }) : 'Ничего не найдено');
                     }
                     queue = plan.rest;
-                    if (queue.length) comp.next = loadMore;
                     debugShow('Все ленты первого экрана', t0);
+                    background(BG_BATCHES);
                 }, each);
             }, function (e) { self.empty(errText(e)); });
             return this.render();
