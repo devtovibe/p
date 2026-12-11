@@ -2,7 +2,8 @@
  * ttvrun.js — Торрент-ТВ (ttvrun.one / inwebview.com / streamoteka.com) для Lampa
  * ТВ-каналы + фильмы/сериалы (ленты как в Лампе, фильтры и сортировка в боковой панели). Cookies не хранятся в Lampa. ES5 (Chromium 38).
  *
- * Поиск: вкладка «Торрент-ТВ» в общем поиске Лампы (фильмы, каналы, записи передач).
+ * Поиск: вкладка «Торрент-ТВ» в общем поиске Лампы (фильмы, каналы, передачи и записи) и лупа в самом
+ * «Торрент-ТВ» (каналы + передачи). Передачи без записи и «взрослые» каналы тоже находятся.
  *
  * Все запросы идут через воркер ttvrun-worker.js (адрес зашит ниже в WORKER, ключа нет).
  * Настройки → «Торрент-ТВ»: «Войти в аккаунт» / «Выйти из аккаунта» — плагин отправляет почту
@@ -14,7 +15,7 @@
     if (window.ttvrun_plugin_loaded) return;
     window.ttvrun_plugin_loaded = true;
 
-    var VERSION = '1.7.6';
+    var VERSION = '1.7.7';
     var WORKER = 'https://ttvrun.kiro41032.workers.dev';
     var API_TV = 'https://inwebview.com';
     var API_MAIN = 'https://ttvrun.one';
@@ -347,6 +348,22 @@
             '.ttv-epg__row.focus .ttv-epg__bar{background:rgba(0,0,0,.15)}' +
             '.ttv-epg__bar>div{height:.25em;min-height:3px;background:#e8453c}' +
             '.ttv-mobile .ttv-chan__fav{top:.3em;left:.4em}' +
+            '.ttv-sep{font-size:1.3em;font-weight:300;opacity:.6;padding:.3em 0 .9em .2em;margin-top:.6em}' +
+            '.ttv-pcard{padding-bottom:75%}' +
+            '.ttv-pcard .ttv-chan__body{-webkit-align-items:flex-start;align-items:flex-start;text-align:left;padding:.6em .9em;overflow:hidden}' +
+            '.ttv-pcard__t{font-size:1.8em;font-weight:700;line-height:1.1}' +
+            '.ttv-pcard__d{font-size:.95em;opacity:.6;margin-top:.1em}' +
+            '.ttv-pcard__n{font-size:1.1em;margin-top:.5em;max-height:2.6em;line-height:1.3;overflow:hidden}' +
+            '.ttv-pcard__c{font-size:.9em;opacity:.6;margin-top:.3em;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+            '.ttv-pcard .ttv-chan__tag{font-size:.8em;font-weight:700;letter-spacing:.04em}' +
+            '.ttv-pcard.ttv-st-live .ttv-chan__tag{color:#ff6b61;opacity:1}' +
+            '.ttv-pcard.ttv-st-rec .ttv-chan__tag{color:#6fd08c;opacity:1}' +
+            '.ttv-pcard.ttv-st-past{opacity:.55}' +
+            '.ttv-pcard.ttv-st-past.focus,.ttv-pcard.ttv-st-past.active{opacity:1}' +
+            '.ttv-mobile .ttv-sep{-webkit-flex-shrink:0;flex-shrink:0;-webkit-align-self:center;align-self:center;margin:0 1.2em 0 .2em;padding:0 0 0 .6em;border-left:.2em solid #e8453c;max-width:7em;font-size:1.1em;opacity:.8}' +
+            '.ttv-mobile .ttv-pcard .ttv-chan__body{padding:.5em .7em}' +
+            '.ttv-mobile .ttv-pcard__t{font-size:1.5em}' +
+            '.ttv-mobile .ttv-pcard__n{font-size:1em}' +
             '.ttv-fav{position:absolute;top:.5em;right:.5em;z-index:3;width:2.2em;height:2.2em;border-radius:.6em;background:#e8453c;color:#fff;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;-webkit-justify-content:center;justify-content:center;box-shadow:0 .1em .4em rgba(0,0,0,.5);pointer-events:none}' +
             '.ttv-fav svg{width:60%;height:60%;display:block}' +
             'img.card__img[src*="ttvrun.one/uploads/"]{object-fit:contain;background:#20242c;padding:10%;box-sizing:border-box}' +
@@ -830,6 +847,10 @@
         var shown = null;
         var timer = null;
         var showTimer = null;
+        var progEls = [];       // карточки найденных передач (только при поиске)
+        var progList = [];
+        var progSep = null;
+        var chansDone = false;
 
         function pad3(n) { return n < 10 ? '00' + n : (n < 100 ? '0' + n : '' + n); }
 
@@ -981,6 +1002,90 @@
             });
         }
 
+        /* ---------- передачи и записи (при поиске по названию) ---------- */
+
+        function clearProgs() {
+            var i;
+            for (i = 0; i < progEls.length; i++) progEls[i].remove();
+            progEls = [];
+            progList = [];
+            if (progSep) { progSep.remove(); progSep = null; }
+        }
+
+        function showProgDetails(r) {
+            var st = recState(r, nowSec()), box, hint;
+            shown = null;
+            det.find('.ttv-det__title').text(ptitle(r.name));
+            det.find('.ttv-det__play').html('<span class="lb"></span>').find('.lb').text(REC_TAG[st]);
+            det.find('.ttv-det__prog').empty();
+            box = $('<div class="ttv-now"><div class="ttv-now__title"></div><div class="ttv-now__next"></div></div>');
+            box.find('.ttv-now__title').text(r.channel_name);
+            box.find('.ttv-now__next').text(dayLabel(r.time_begin) + ' \u00b7 ' + fmtHM(r.time_begin) + ' \u2013 ' + fmtHM(r.etime));
+            det.find('.ttv-det__prog').append(box);
+            hint = st === 'live' ? 'OK \u2014 смотреть в эфире' : (st === 'rec' ? 'OK \u2014 смотреть запись' : 'OK \u2014 канал в эфире или телепрограмма');
+            det.find('.ttv-det__prog').append($('<div class="ttv-sched"></div>').append($('<div class="ttv-sched__name"></div>').text(hint)));
+        }
+
+        function addProg(r, now) {
+            var st = recState(r, now);
+            var el = $('<div class="ttv-chan ttv-pcard selector"><div class="ttv-chan__body">' +
+                '<div class="ttv-pcard__t"></div><div class="ttv-pcard__d"></div>' +
+                '<div class="ttv-pcard__n"></div><div class="ttv-pcard__c"></div></div>' +
+                '<div class="ttv-chan__tag"></div></div>');
+
+            el.addClass('ttv-st-' + st);
+            el.find('.ttv-pcard__t').text(fmtHM(r.time_begin));
+            el.find('.ttv-pcard__d').text(dayLabel(r.time_begin));
+            el.find('.ttv-pcard__n').text(ptitle(r.name));
+            el.find('.ttv-pcard__c').text(r.channel_name);
+            el.find('.ttv-chan__tag').text(REC_TAG[st]);
+            el.on('hover:focus', function () {
+                lastList = el[0];
+                listBody.find('.active').removeClass('active');
+                el.addClass('active');
+                listScroll.update(el, true);
+                showProgDetails(r);
+            });
+            el.on('hover:enter', function () { openRec(r); });
+            progEls.push(el);
+            listBody.append(el);
+            return el;
+        }
+
+        function renderProgs(list) {
+            var now = nowSec(), n = Math.min(list.length, PROG_MAX), added = [], i;
+            clearProgs();
+            if (!n) return;
+            progSep = $('<div class="ttv-sep"></div>').text('Передачи и записи \u00b7 ' + (list.length > PROG_MAX ? PROG_MAX + '+' : list.length));
+            listBody.append(progSep);
+            for (i = 0; i < n; i++) {
+                progList.push(list[i]);
+                added.push(addProg(list[i], now));
+            }
+            if (!chans.length && chansDone) {
+                // каналов с таким названием нет, но передачи нашлись
+                listBody.find('.ttv-msg').remove();
+                showProgDetails(progList[0]);
+                if (isActive()) activate('list');
+            } else if (active === 'list' && started && isActive()) {
+                for (i = 0; i < added.length; i++) { try { Lampa.Controller.collectionAppend(added[i]); } catch (e) { /* ok */ } }
+            }
+        }
+
+        function loadProgs() {
+            var my = gen;
+            if (!q || cat === 'author') return;
+            epgSearch(q, function (list) {
+                var out = [], i;
+                if (destroyed || my !== gen || !list) return;
+                if (cat === 'fav') {
+                    for (i = 0; i < list.length; i++) if (isFav(list[i].channel_id)) out.push(list[i]);
+                    list = out;
+                }
+                renderProgs(list);
+            });
+        }
+
         /* ---------- каналы ---------- */
 
         function addChannel(ch, append) {
@@ -1021,13 +1126,13 @@
             el.on('hover:enter', function () { playChannels(chans, chans.indexOf(ch)); });
             el.on('hover:long', function () { longMenu(ch, el); });
 
-            listBody.append(el);
+            if (progSep && progSep.parent().length) progSep.before(el); else listBody.append(el);
             cardProg(idx);
             if (append) { try { Lampa.Controller.collectionAppend(el); } catch (e) { /* ok */ } }
         }
 
         function allowAdult() {
-            return cat === '9' || cat === '-3' || cat === 'fav' || cat === 'author';
+            return !!q || cat === '9' || cat === '-3' || cat === 'fav' || cat === 'author';
         }
 
         function filterQ(list) {
@@ -1048,12 +1153,14 @@
             }
             loading = false;
             if (first) {
-                if (!added) listBody.append($('<div class="ttv-msg"></div>').text(cat === 'fav'
+                chansDone = true;
+                if (!added && progEls.length) showProgDetails(progList[0]);
+                else if (!added) listBody.append($('<div class="ttv-msg"></div>').text(cat === 'fav'
                     ? 'Избранное пусто. Долгое нажатие на канал → «В избранное»' : 'Ничего не найдено'));
                 else showDetails(chans[0]);
                 self.activity.loader(false);
                 if (!firstDone) { firstDone = true; self.activity.toggle(); }
-                else if (added && isActive()) activate('list');
+                else if ((added || progEls.length) && isActive()) activate('list');
                 else if (isActive()) activate('menu');
             }
             if (added) loadEpg(function () { if (!destroyed) { refreshCards(); if (shown) renderProg(shown); } });
@@ -1062,6 +1169,7 @@
         function onFail(e, first) {
             loading = false;
             if (first) {
+                chansDone = true;
                 listBody.append($('<div class="ttv-msg"></div>').text(errText(e)));
                 self.activity.loader(false);
                 if (!firstDone) { firstDone = true; self.activity.toggle(); }
@@ -1072,6 +1180,7 @@
             if (loading || destroyed) return;
             if (!first && offset >= total) return;
             loading = true;
+            if (first) loadProgs();
 
             var my = gen;
             var p = { limit: PAGE, offset: offset };
@@ -1114,6 +1223,7 @@
                 if (destroyed || my !== gen) return;
                 loading = false;
                 if (first) {
+                    chansDone = true;
                     listBody.append($('<div class="ttv-msg"></div>').text(errText(e)));
                     self.activity.loader(false);
                     if (!firstDone) { firstDone = true; self.activity.toggle(); }
@@ -1130,6 +1240,8 @@
             cards = [];
             lastList = null;
             shown = null;
+            chansDone = false;
+            clearProgs();
             listBody.empty();
             det.find('.ttv-det__title').empty();
             det.find('.ttv-det__play').empty();
@@ -1173,7 +1285,7 @@
         }
 
         function pickSearch() {
-            Lampa.Input.edit({ free: true, title: 'Поиск каналов', nosave: true, value: q }, function (v) {
+            Lampa.Input.edit({ free: true, title: 'Поиск каналов и передач', nosave: true, value: q }, function (v) {
                 v = trim(v);
                 if (v !== q) {
                     q = v;
@@ -2481,9 +2593,11 @@
     /* ---------------------------------------------------------------- поиск */
 
     // Вкладка «Торрент-ТВ» в общем поиске Лампы. Как на сайте: один запрос — три списка
-    // (фильмы и сериалы, телеканалы, записи передач), каждый отдельной лентой.
+    // (фильмы и сериалы, телеканалы, передачи и записи), каждый отдельной лентой.
     var SEARCH_N = 24;
     var SEARCH_TTL = 120000;
+    var PROG_MAX = 48;        // сколько передач показывать под каналами при поиске в «Торрент-ТВ»
+    var REC_SHOW = 24;        // сколько передач показывать в общем поиске Лампы (остальное — по «Ещё»)
     var searchSeq = 0;
 
     function wrapText(str, n, max) {
@@ -2503,7 +2617,7 @@
     }
 
     // у записей и каналов без логотипа нет картинки — рисуем постер сами (SVG, без запросов в сеть)
-    function textPoster(big, small, name) {
+    function textPoster(big, small, name, badge, bcolor) {
         var lines = wrapText(name, 15, 4), svg, i, y = 190;
         svg = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="300" viewBox="0 0 200 300">' +
             '<defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#323847"/>' +
@@ -2514,6 +2628,10 @@
             '<rect x="16" y="150" width="40" height="3" fill="#e8453c"/>';
         for (i = 0; i < lines.length; i++, y += 24) {
             svg += '<text x="16" y="' + y + '" fill="#ffffff" fill-opacity="0.9" font-family="sans-serif" font-size="18">' + esc(lines[i]) + '</text>';
+        }
+        if (badge) {
+            svg += '<rect x="16" y="268" width="' + (badge.length * 9 + 14) + '" height="20" rx="3" fill="' + (bcolor || '#6b7280') + '"/>' +
+                '<text x="23" y="283" fill="#ffffff" font-family="sans-serif" font-size="12" font-weight="bold">' + esc(badge) + '</text>';
         }
         svg += '</svg>';
         return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
@@ -2534,14 +2652,160 @@
         };
     }
 
-    // запись можно открыть, если она есть в архиве или передача идёт прямо сейчас
-    function recPlayable(r, now) {
-        return r.record_id > 0 || (r.time_begin <= now && r.etime > now);
+    /* ------------------------------------------------ передачи и записи */
+
+    // Состояние передачи относительно «сейчас»:
+    // live — идёт в эфире, rec — есть запись в архиве, soon — ещё не началась,
+    // past — уже прошла, а записи нет (посмотреть можно только сам канал в эфире)
+    function recState(r, now) {
+        if (r.time_begin <= now && r.etime > now) return 'live';
+        if (r.record_id > 0 && r.etime <= now) return 'rec';
+        if (r.time_begin > now) return 'soon';
+        return 'past';
+    }
+
+    var REC_TAG = { live: 'В ЭФИРЕ', rec: 'ЗАПИСЬ', soon: 'СКОРО', past: 'ПРОШЛА' };
+    var REC_COLOR = { live: '#e8453c', rec: '#2f8f5b', soon: '#3b6fd4', past: '#6b7280' };
+
+    function recChannel(r) {
+        return { id: r.channel_id, name: r.channel_name, epg_id: r.system_id };
+    }
+
+    // сначала идущие сейчас, потом ближайшие, потом записи, потом прошедшие; дубли убираем
+    function sortRecs(list) {
+        var now = nowSec(), seen = {}, out = [], i, k, rank = { live: 0, soon: 1, rec: 2, past: 3 };
+        for (i = 0; i < list.length; i++) {
+            k = list[i].channel_id + '|' + list[i].time_begin;
+            if (seen[k]) continue;
+            seen[k] = 1;
+            out.push(list[i]);
+        }
+        out.sort(function (a, b) {
+            var ra = rank[recState(a, now)], rb = rank[recState(b, now)], d;
+            if (ra !== rb) return ra - rb;
+            d = a.time_begin - b.time_begin;
+            return ra <= 1 ? d : -d;
+        });
+        return out;
+    }
+
+    var EPGQ = {};
+    var EPG_PAGE = 24;      // размер страницы как у сайта
+
+    // Поиск по телепрограмме. Сервер отдаёт передачи по возрастанию времени, а в базе около недели
+    // прошлого: первая страница — это одни старые передачи (часто без записи, особенно у платных и
+    // «взрослых» каналов). Поэтому находим страницы, где проходит «сейчас» (быстрым поиском по
+    // времени, несколько запросов) и берём их вместе с первой. cb(list) или cb(null, ошибка)
+    function epgSearch(q, cb) {
+        var key = q.toLowerCase(), hit = EPGQ[key], pages = {}, lastPage = 0, fatal = null, iter = 0, now = 0;
+
+        if (hit && new Date().getTime() - hit.t < SEARCH_TTL) {
+            setTimeout(function () { cb(hit.list, null); }, 0);
+            return;
+        }
+
+        function get(n, ok) {
+            if (pages[n]) return ok(pages[n]);
+            if (lastPage && n > lastPage) { pages[n] = []; return ok(pages[n]); }
+            request(API_TV + '/api/epg/search' + qs({ q: q, page: n, page_size: EPG_PAGE }), function (j) {
+                var a = j.results || [];
+                pages[n] = a;
+                if (a.length < EPG_PAGE) lastPage = a.length ? n : n - 1;
+                ok(a);
+            }, function (e) {
+                if (n === 1) fatal = e;
+                pages[n] = [];
+                ok(pages[n]);
+            }, { ttl: SEARCH_TTL, hi: true });
+        }
+
+        function fetchSet(nums, next) {
+            var uniq = [], seen = {}, left, i;
+            for (i = 0; i < nums.length; i++) {
+                if (nums[i] < 1 || seen[nums[i]]) continue;
+                seen[nums[i]] = 1;
+                uniq.push(nums[i]);
+            }
+            left = uniq.length;
+            if (!left) return next();
+            for (i = 0; i < uniq.length; i++) get(uniq[i], function () { if (!--left) next(); });
+        }
+
+        function finishWith(nums) {
+            fetchSet(nums, function () {
+                var all = [], i, j, a, list;
+                for (i = 0; i < nums.length; i++) {
+                    a = pages[nums[i]] || [];
+                    for (j = 0; j < a.length; j++) all.push(a[j]);
+                }
+                list = sortRecs(all);
+                EPGQ[key] = { t: new Date().getTime(), list: list };
+                cb(list, null);
+            });
+        }
+
+        function lastT(n) { var a = pages[n]; return a && a.length ? a[a.length - 1].time_begin : 0; }
+        function firstT(n) { var a = pages[n]; return a && a.length ? a[0].time_begin : 0; }
+
+        // lo — последняя страница, целиком «до сейчас»; hi — первая, где есть передачи «с сейчас и позже» (0 — пока не знаем)
+        function seek(lo, hi) {
+            var per, n, tLo = lastT(lo), tHi;
+            iter++;
+            if (!hi && lastPage) hi = lastPage + 1;
+            if ((hi && hi - lo <= 1) || iter > 12) return finishWith([1, hi - 1, hi, hi + 1]);
+
+            per = (tLo - firstT(1)) / lo;
+            if (!(per > 0)) per = 3600;
+            tHi = hi ? lastT(hi) : 0;
+
+            if (!hi) n = lo + Math.max(1, Math.ceil((now - tLo) / per));
+            else if (tHi > tLo && iter <= 4) n = lo + Math.ceil((now - tLo) / (tHi - tLo) * (hi - lo));
+            else if (!tHi && iter <= 3) n = lo + Math.max(1, Math.ceil((now - tLo) / per));
+            else n = lo + Math.floor((hi - lo) / 2);
+            if (!hi) n = Math.min(n, lo * 8);
+            if (n <= lo) n = lo + 1;
+            if (hi && n >= hi) n = hi - 1;
+            if (n <= lo) n = lo + 1;
+
+            get(n, function (a) {
+                if (!a.length || lastT(n) >= now) seek(lo, n);
+                else seek(n, hi);
+            });
+        }
+
+        syncTime(function () {
+            now = nowSec();
+            get(1, function (a) {
+                var i;
+                if (fatal) return cb(null, fatal);
+                if (a.length < EPG_PAGE) return finishWith([1]);
+                for (i = 1; i < a.length; i++) if (a[i].time_begin < a[i - 1].time_begin) return finishWith([1, 2]);   // порядок не по времени
+                if (lastT(1) >= now) return finishWith([1, 2]);
+                seek(1, 0);
+            });
+        });
+    }
+
+    // нажатие на передачу: в эфире — смотрим, есть запись — смотрим запись, иначе предлагаем канал или программу
+    function openRec(r) {
+        var st = recState(r, nowSec()), ch = recChannel(r);
+        if (st === 'live') return playChannels([ch], 0);
+        if (st === 'rec') return playRecord(r);
+        selectList(ptitle(r.name) + ' \u00b7 ' + fmtHM(r.time_begin), [
+            { title: 'Смотреть канал в эфире', subtitle: r.channel_name, act: 'live' },
+            { title: 'Телепрограмма канала', subtitle: r.channel_name, act: 'epg' }
+        ], function (a) {
+            try { Lampa.Select.close(); } catch (e) { /* ok */ }
+            if (a.act === 'live') playChannels([ch], 0);
+            else Lampa.Activity.push({ url: '', title: 'Телепрограмма', component: 'ttvrun_epg', page: 1, channel: ch });
+        });
     }
 
     function recCard(r, now) {
-        var live = r.time_begin <= now && r.etime > now;
-        var p = textPoster(live ? 'Сейчас' : fmtHM(r.time_begin), live ? fmtHM(r.time_begin) + ' \u2013 ' + fmtHM(r.etime) : dayLabel(r.time_begin), r.channel_name);
+        var st = recState(r, now);
+        var p = textPoster(st === 'live' ? 'Сейчас' : fmtHM(r.time_begin),
+            st === 'live' ? fmtHM(r.time_begin) + ' \u2013 ' + fmtHM(r.etime) : dayLabel(r.time_begin),
+            r.channel_name, REC_TAG[st], REC_COLOR[st]);
         return {
             id: 'ttvr' + r.record_id + '_' + r.channel_id + '_' + r.time_begin,
             title: ptitle(r.name),
@@ -2555,15 +2819,16 @@
         };
     }
 
+    // показываем все найденные передачи (как на сайте), в том числе без записи и с «взрослых» каналов
     function recCards(list) {
         var out = [], now = nowSec(), i;
-        for (i = 0; i < list.length; i++) if (recPlayable(list[i], now)) out.push(recCard(list[i], now));
+        for (i = 0; i < list.length; i++) out.push(recCard(list[i], now));
         return out;
     }
 
     function chanCards(list) {
         var out = [], i;
-        for (i = 0; i < list.length; i++) if (!list[i].adult) out.push(chanCard(list[i]));
+        for (i = 0; i < list.length; i++) out.push(chanCard(list[i]));
         return out;
     }
 
@@ -2585,7 +2850,7 @@
         if (!d) return;
         if (d.ttv_film) openFilm(d.ttv_film);
         else if (d.ttv_ch) playChannels([d.ttv_ch], 0);
-        else if (d.ttv_rec) playRecord(d.ttv_rec);
+        else if (d.ttv_rec) openRec(d.ttv_rec);
     }
 
     function runSearch(q, done) {
@@ -2599,10 +2864,10 @@
             if (fails === 3) noty(errText(lastErr));
             fc = toCards(res.f);
             cc = chanCards(res.c);
-            rc = recCards(res.r);
+            rc = recCards(res.r.slice(0, REC_SHOW));
             if (fc.length) out.push({ title: 'Фильмы и сериалы', results: fc, more: res.f.length >= SEARCH_N, ttv_kind: 'films', ttv_q: q, card_events: CARD_EVENTS });
             if (cc.length) out.push({ title: 'Телеканалы', results: cc, more: res.ct > res.c.length, ttv_kind: 'chan', ttv_q: q });
-            if (rc.length) out.push({ title: 'Записи передач', results: rc, more: res.r.length >= SEARCH_N, ttv_kind: 'epg', ttv_q: q });
+            if (rc.length) out.push({ title: 'Передачи и записи', results: rc, more: res.r.length > rc.length, ttv_kind: 'epg', ttv_q: q });
             done(out);
         }
 
@@ -2612,8 +2877,11 @@
             function (j) { res.f = j.films || []; fin(); }, bad, { ttl: SEARCH_TTL, hi: true });
         request(API_TV + '/api/channels' + qs({ search: q, limit: SEARCH_N }),
             function (j) { res.c = j.channels || []; res.ct = j.total || 0; fin(); }, bad, { ttl: SEARCH_TTL, hi: true });
-        request(API_TV + '/api/epg/search' + qs({ q: q, page: 1, page_size: SEARCH_N }),
-            function (j) { res.r = j.results || []; fin(); }, bad, { ttl: SEARCH_TTL, hi: true });
+        epgSearch(q, function (list, err) {
+            if (err) return bad(err);
+            res.r = list || [];
+            fin();
+        });
     }
 
     // «Ещё» из результатов поиска: полный список фильмов или записей сеткой
@@ -2624,10 +2892,11 @@
         function page(obj, ok, fail) {
             var pg = obj.page || 1;
             if (object.kind === 'epg') {
-                request(API_TV + '/api/epg/search' + qs({ q: object.q, page: pg, page_size: SIZE }), function (j) {
-                    var l = j.results || [];
-                    ok({ results: recCards(l), total_pages: l.length >= SIZE ? pg + 1 : pg });
-                }, fail, { ttl: PAGE_TTL, hi: true });
+                if (pg > 1) return ok({ results: [], total_pages: 1 });
+                epgSearch(object.q, function (l, err) {
+                    if (err) return fail(err);
+                    ok({ results: recCards(l || []), total_pages: 1 });
+                });
             } else {
                 request(API_TV + '/api/films/search' + qs({ q: object.q, page: pg, page_size: SIZE }), function (j) {
                     var l = j.films || [];
@@ -2682,7 +2951,7 @@
                         Lampa.Activity.push({ url: '', title: 'Телеканалы: ' + q, component: 'ttvrun_tv', page: 1, q: q });
                     } else {
                         Lampa.Activity.push({
-                            url: '', title: (d.ttv_kind === 'epg' ? 'Записи: ' : 'Фильмы: ') + q,
+                            url: '', title: (d.ttv_kind === 'epg' ? 'Передачи: ' : 'Фильмы: ') + q,
                             component: 'ttvrun_search', page: 1, kind: d.ttv_kind, q: q
                         });
                     }
