@@ -14,7 +14,7 @@
     if (window.ttvrun_plugin_loaded) return;
     window.ttvrun_plugin_loaded = true;
 
-    var VERSION = '1.7.0';
+    var VERSION = '1.7.2';
     var WORKER = 'https://ttvrun.kiro41032.workers.dev';
     var API_TV = 'https://inwebview.com';
     var API_MAIN = 'https://ttvrun.one';
@@ -104,15 +104,12 @@
 
     /* -------------------------------------------------------------- network */
 
-    var LASTX = '';   // заголовок X-TTV последнего ответа воркера (кэш/время сайта) — для диагностики
-
     function xhrGet(url, good, bad) {
         var x = new XMLHttpRequest();
         x.open('GET', url, true);
         x.timeout = 12000;
         x.setRequestHeader('Accept', 'application/json');
         x.onload = function () {
-            try { LASTX = x.getResponseHeader('X-TTV') || ''; } catch (e) { LASTX = ''; }
             if (x.status >= 200 && x.status < 300) good(x.responseText);
             else bad(codeFrom(x.responseText) || ('http_' + x.status), x.status);
         };
@@ -138,7 +135,6 @@
             if (typeof d === 'string') {
                 try { d = JSON.parse(d); } catch (e) { return fail({ code: 'invalid_response' }); }
             }
-            if (d && d._ttv) LASTX = d._ttv;
             if (!d || d.success === false) return fail({ code: (d && d.error) || 'error' });
             ok(d);
         }
@@ -191,32 +187,6 @@
 
     /* ------------------------------------------ очередь, кэш, дедупликация */
 
-    var TLOG = [];
-
-    function tlog(url, t0, bad) {
-        var u = String(url).replace(/^https?:\/\/[^\/]+/, ''), c = /[?&]collection=([^&]*)/.exec(u);
-        u = u.replace(/\?.*$/, '') + (c ? '[' + c[1] + ']' : '');
-        TLOG.push({ t: new Date().getTime(), ms: new Date().getTime() - t0, u: u, bad: !!bad, h: LASTX });
-        LASTX = '';
-        if (TLOG.length > 60) TLOG.shift();
-    }
-
-    function debugOn() {
-        var v = Lampa.Storage.get('ttvrun_debug', false);
-        return v === true || v === 'true';
-    }
-
-    // «Показывать время загрузки»: что именно тормозит — сеть/воркер/сайт
-    function debugShow(label, since) {
-        var l = [], i, e;
-        if (!debugOn()) return;
-        for (i = 0; i < TLOG.length; i++) if (TLOG[i].t >= since) l.push(TLOG[i]);
-        l.sort(function (a, b) { return b.ms - a.ms; });
-        e = [];
-        for (i = 0; i < l.length && i < 4; i++) e.push(l[i].u + ' ' + l[i].ms + (l[i].bad ? ' (ошибка)' : '') + (l[i].h ? ' [' + l[i].h + ']' : ''));
-        Lampa.Noty.show(label + ': ' + (new Date().getTime() - since) + ' мс. Запросов: ' + l.length + '. Медленные: ' + e.join('; '));
-    }
-
     var MAX_PAR = 4;          // одновременных запросов к воркеру: больше — старый ТВ только захлёбывается
     var CACHE = {};
     var CACHE_N = 0;
@@ -248,11 +218,8 @@
         if (ttl) WAIT[url] = [[ok, fail]];
 
         job = function () {
-            var t0 = new Date().getTime();
-            LASTX = '';
             hedged(url, function (d) {
                 var w = (ttl && WAIT[url]) || [[ok, fail]], i;
-                tlog(url, t0);
                 ACTIVE--;
                 if (ttl) {
                     delete WAIT[url];
@@ -264,7 +231,6 @@
                 for (i = 0; i < w.length; i++) w[i][0](d);
             }, function (e) {
                 var w = (ttl && WAIT[url]) || [[ok, fail]], i;
-                tlog(url, t0, true);
                 ACTIVE--;
                 if (ttl) delete WAIT[url];
                 pump();
@@ -1394,7 +1360,8 @@
 
     var LINE = 14;          // карточек в ленте (дальше — кнопка «Ещё» и сетка)
     var LINES_FIRST = 3;    // сколько лент сразу на вкладке категории: быстрее первый экран
-    var BG_BATCHES = 2;     // сколько пачек лент догружать в фоне сразу после первого экрана
+    var BG_LINES = 9;       // сколько лент дорисовать в фоне сразу после первого экрана (одной волной, без ожидания пачек)
+    var PREFETCH = 12;      // сколько следующих лент запросить заранее: к моменту прокрутки они уже в памяти
     var LINES_STEP = 3;     // сколько лент подгружать при прокрутке вниз
     var LINE_TTL = 600000;  // ленты держим в памяти 10 минут
     var PAGE_TTL = 300000;  // страницы сетки — 5 минут
@@ -1712,15 +1679,9 @@
         });
     }
 
-    // по умолчанию маленькие постеры (200px): на старых ТВ 500px-картинки сильно тормозят и жрут память
-    function hqPosters() {
-        var v = Lampa.Storage.get('ttvrun_hq_posters', false);
-        return v === true || v === 'true';
-    }
-
     function poster(url) {
         if (!url) return './img/img_broken.svg';
-        return hqPosters() ? String(url).replace('/thumb/200/', '/thumb/500/') : String(url);
+        return String(url);
     }
 
     // фильм сайта -> обычная карточка Лампы (вертикальный постер, оценка, год).
@@ -1752,12 +1713,11 @@
         onMenu: function () { }
     };
 
-    function leftFilterOn() {
-        var v, tv = true;
+    function rightFilterOn() {
+        var tv = true;
         try { tv = Lampa.Platform.screen('tv'); } catch (e) { tv = true; }
         if (!tv) return false;
-        v = Lampa.Storage.get('ttvrun_left_filter', true);
-        return !(v === false || v === 'false');
+        return true;
     }
 
     /* ------------------------------------------- Фильмы: панель фильтров */
@@ -2092,6 +2052,18 @@
         });
     }
 
+    // тихо запрашиваем ленты наперёд (в общей очереди, после первого экрана); результат кладём в хранилище
+    function prefetchLines(jobs) {
+        var i;
+        function one(c) {
+            if (c.id === 'fav' || lsGet(c.id)) return;
+            request(API_FILMS + '/api/films' + qs({ collection: c.id, limit: LINE }), function (j) {
+                lsPut(c.id, j.films || []);
+            }, function () { }, { ttl: LINE_TTL });
+        }
+        for (i = 0; i < jobs.length && i < PREFETCH; i++) one(jobs[i]);
+    }
+
     function FilmsLines(object, st) {
         var comp = new Lampa.InteractionMain(object);
         var tab = st.coll;
@@ -2105,13 +2077,15 @@
         };
 
         // как в Лампе: после первого экрана ленты ниже догружаются сами, в фоне, не дожидаясь прокрутки.
-        // n — сколько пачек подгрузить заранее; дальше (если лент ещё много) работает обычная подгрузка по прокрутке
-        function background(n) {
+        // Одна волна на BG_LINES лент: каждая появляется, как только пришла; дальше работает подгрузка по прокрутке
+        function background() {
             var jobs;
             if (dead || !queue.length) return;
-            if (n <= 0 || typeof comp.append !== 'function') { comp.next = loadMore; return; }
-            jobs = queue.splice(0, LINES_STEP);
-            loadLines(jobs, tab, function () { background(n - 1); }, function (line) {
+            if (typeof comp.append !== 'function') { comp.next = loadMore; return; }
+            jobs = queue.splice(0, BG_LINES);
+            loadLines(jobs, tab, function () {
+                if (!dead && queue.length) comp.next = loadMore;
+            }, function (line) {
                 if (dead) return;
                 try { comp.append(line); } catch (e) { /* ok */ }
             });
@@ -2129,7 +2103,6 @@
 
         comp.create = function () {
             var self = this;
-            var t0 = new Date().getTime();
             var built = false, buffer = [];
             this.activity.loader(true);
             getCollections(function (cols) {
@@ -2145,7 +2118,6 @@
                     if (!built) {
                         built = true;
                         self.build([line]);
-                        debugShow('Первый экран', t0);
                     } else {
                         try { comp.append(line); } catch (e) { /* ok */ }
                     }
@@ -2153,15 +2125,15 @@
 
                 loadLines(jobs, tab, function (lines, fails) {
                     if (!canAppend) {
-                        if (lines.length) { built = true; self.build(lines); debugShow('Первый экран', t0); }
+                        if (lines.length) { built = true; self.build(lines); }
                     }
                     if (!built) {
                         return self.empty(fails ? errText({ code: 'network_error' }) : 'Ничего не найдено');
                     }
                     queue = plan.rest;
-                    debugShow('Все ленты первого экрана', t0);
-                    background(BG_BATCHES);
+                    background();
                 }, each);
+                prefetchLines(plan.rest);
             }, function (e) { self.empty(errText(e)); });
             return this.render();
         };
@@ -2176,13 +2148,6 @@
             openState(s2, true);
         };
 
-        comp.onAppend = function (line) {
-            line.onLeft = function () {
-                if (leftFilterOn()) comp.filter();
-                else Lampa.Controller.toggle('menu');
-            };
-        };
-
         comp.filter = function () { filterMenu(st); };
 
         register(comp);
@@ -2193,8 +2158,6 @@
 
     function FilmsGrid(object, st) {
         var comp = new Lampa.InteractionCategory(object);
-        var baseStart = comp.start;
-
         function page(obj, ok, fail) {
             var p = apiParams(st);
             p.limit = PAGE;
@@ -2226,21 +2189,6 @@
         comp.cardRender = function (obj, element, card) {
             card.onEnter = CARD_EVENTS.onEnter.bind(null, null, element);
             card.onMenu = CARD_EVENTS.onMenu;
-        };
-
-        comp.start = function () {
-            baseStart.call(comp);
-            // ТВ: «влево» на самой левой карточке открывает фильтры (если включено в настройках)
-            try {
-                var c = Lampa.Controller.enabled();
-                if (c && c.name === 'content' && c.controller) {
-                    c.controller.left = function () {
-                        if (Navigator.canmove('left')) Navigator.move('left');
-                        else if (leftFilterOn()) comp.filter();
-                        else Lampa.Controller.toggle('menu');
-                    };
-                }
-            } catch (e) { /* ok */ }
         };
 
         comp.filter = function () { filterMenu(st); };
@@ -2285,6 +2233,28 @@
         setTimeout(function () {
             try { syncHead(Lampa.Activity.active()); } catch (e) { /* ok */ }
         }, 800);
+    }
+
+    // ТВ: «вправо» на самой правой карточке (в ленте или в сетке) открывает панель фильтров.
+    // Ловим клавишу в фазе перехвата, поэтому не зависим от внутренностей контроллеров Лампы
+    function addEdgeFilter() {
+        if (window.ttvrun_edge_filter) return;
+        window.ttvrun_edge_filter = true;
+        window.addEventListener('keydown', function (e) {
+            var c, n;
+            if ((e.keyCode || e.which) !== 39 || e.repeat) return;
+            if (!CUR || !CUR.filter || !rightFilterOn()) return;
+            try {
+                c = Lampa.Controller.enabled();
+                n = c && c.name;
+                if (n !== 'items_line' && n !== 'content') return;
+                if (Navigator.canmove('right')) return;
+            } catch (err) { return; }
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+            CUR.filter();
+        }, true);
     }
 
     /* ---------------------------------------------------------------- поиск */
@@ -2520,6 +2490,7 @@
     /* ---------------------------------------------- вход через воркер */
 
     var LOGIN_ITEM = null;
+    var EMAIL_ITEM = null;
 
     function workerBase() {
         return { origin: WORKER };
@@ -2581,30 +2552,41 @@
         pdel('ttvrun_c_country');
     }
 
-    function loginFlow() {
+    function savedEmail() { return trim(Lampa.Storage.get('ttvrun_email', '')); }
+
+    function showEmail() {
+        if (EMAIL_ITEM) EMAIL_ITEM.find('.settings-param__descr').text(savedEmail() || 'Не указана');
+    }
+
+    // пункт 1: только почта (хранится в Лампе — это не секрет; при повторном входе вводить только пароль)
+    function emailFlow() {
+        Lampa.Input.edit({ free: true, title: 'Почта аккаунта ttvrun.one', nosave: true, value: savedEmail() }, function (email) {
+            Lampa.Storage.set('ttvrun_email', trim(email));
+            showEmail();
+        });
+    }
+
+    // пункт 2: только пароль; после ввода сразу вход. Пароль нигде не хранится — уходит воркеру
+    function passFlow() {
+        var email = savedEmail();
         if (!workerBase()) return Lampa.Noty.show(errText({ code: 'no_proxy' }));
-        Lampa.Input.edit({ free: true, title: 'Почта аккаунта ttvrun.one', nosave: true, value: '' }, function (email) {
-            email = trim(email);
-            if (!email) return;
-            setTimeout(function () {
-                Lampa.Input.edit({ free: true, title: 'Пароль', nosave: true, value: '' }, function (pass) {
-                    if (!pass) return;
-                    Lampa.Noty.show('Вход…');
-                    setLoginStatus('Вхожу…');
-                    workerCall('POST', '/login', { email: email, password: pass }, function (j) {
-                        if (j && j.success) {
-                            resetCaches();
-                            Lampa.Noty.show('Вход выполнен' + (j.persisted ? '' : ' (у воркера нет KV — после его перезапуска войди снова)'));
-                        } else {
-                            var code = j && j.error;
-                            Lampa.Noty.show(code === 'login_failed' && j.detail
-                                ? 'Не удалось войти: ' + String(j.detail).replace(/^login:/, '')
-                                : errText({ code: code }));
-                        }
-                        refreshLoginStatus();
-                    });
-                });
-            }, 150);
+        if (!email) return Lampa.Noty.show('Сначала укажи почту');
+        Lampa.Input.edit({ free: true, title: 'Пароль', nosave: true, value: '' }, function (pass) {
+            if (!pass) return;
+            Lampa.Noty.show('Вход…');
+            setLoginStatus('Вхожу…');
+            workerCall('POST', '/login', { email: email, password: pass }, function (j) {
+                if (j && j.success) {
+                    resetCaches();
+                    Lampa.Noty.show('Вход выполнен' + (j.persisted ? '' : ' (у воркера нет KV — после его перезапуска войди снова)'));
+                } else {
+                    var code = j && j.error;
+                    Lampa.Noty.show(code === 'login_failed' && j.detail
+                        ? 'Не удалось войти: ' + String(j.detail).replace(/^login:/, '')
+                        : errText({ code: code }));
+                }
+                refreshLoginStatus();
+            });
         });
     }
 
@@ -2626,9 +2608,16 @@
         Lampa.SettingsApi.addComponent({ component: 'ttvrun', name: 'Торрент-ТВ', icon: ICON_TV });
         Lampa.SettingsApi.addParam({
             component: 'ttvrun',
+            param: { name: 'ttvrun_email', type: 'button' },
+            field: { name: 'Почта', description: 'Не указана' },
+            onChange: emailFlow,
+            onRender: function (item) { EMAIL_ITEM = item; showEmail(); }
+        });
+        Lampa.SettingsApi.addParam({
+            component: 'ttvrun',
             param: { name: 'ttvrun_login', type: 'button' },
-            field: { name: 'Войти в аккаунт', description: 'Проверяю… (версия ' + VERSION + ')' },
-            onChange: loginFlow,
+            field: { name: 'Пароль (войти в аккаунт)', description: 'Проверяю… (версия ' + VERSION + ')' },
+            onChange: passFlow,
             onRender: function (item) { LOGIN_ITEM = item; refreshLoginStatus(); }
         });
         Lampa.SettingsApi.addParam({
@@ -2636,21 +2625,6 @@
             param: { name: 'ttvrun_logout', type: 'button' },
             field: { name: 'Выйти из аккаунта', description: 'Воркер забудет сессию и пароль' },
             onChange: logoutFlow
-        });
-        Lampa.SettingsApi.addParam({
-            component: 'ttvrun',
-            param: { name: 'ttvrun_left_filter', type: 'trigger', 'default': true },
-            field: { name: 'Фильтры по «влево» (ТВ)', description: 'В разделе «Торрент-Фильмы» нажатие «влево» на самой левой карточке открывает фильтры. Выключи, если нужно, чтобы там открывалось меню Лампы' }
-        });
-        Lampa.SettingsApi.addParam({
-            component: 'ttvrun',
-            param: { name: 'ttvrun_debug', type: 'trigger', 'default': false },
-            field: { name: 'Показывать время загрузки', description: 'При открытии фильмов выводит, сколько заняла загрузка и какие запросы самые медленные. Нужно, чтобы понять, что тормозит' }
-        });
-        Lampa.SettingsApi.addParam({
-            component: 'ttvrun',
-            param: { name: 'ttvrun_hq_posters', type: 'trigger', 'default': false },
-            field: { name: 'Крупные постеры', description: 'Грузить постеры фильмов в 500px вместо 200px. Чётче, но заметно медленнее на старых ТВ' }
         });
     }
 
@@ -2663,6 +2637,7 @@
         addSearch();
         addMenu();
         addHeadFilter();
+        addEdgeFilter();
     }
 
     if (window.appready) start();
