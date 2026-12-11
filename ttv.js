@@ -3,7 +3,8 @@
  * ТВ-каналы + фильмы/сериалы (ленты как в Лампе, фильтры и сортировка в боковой панели). Cookies не хранятся в Lampa. ES5 (Chromium 38).
  *
  * Поиск: вкладка «Торрент-ТВ» в общем поиске Лампы (фильмы, каналы, передачи и записи) и лупа в самом
- * «Торрент-ТВ» (каналы + передачи). Передачи без записи и «взрослые» каналы тоже находятся.
+ * «Торрент-ТВ» (каналы + передачи). Прошедшие передачи без записи в выдачу не попадают.
+ * В плеере канала кнопка «Info» на пульте показывает программу канала поверх видео.
  *
  * Все запросы идут через воркер ttvrun-worker.js (адрес зашит ниже в WORKER, ключа нет).
  * Настройки → «Торрент-ТВ»: «Войти в аккаунт» / «Выйти из аккаунта» — плагин отправляет почту
@@ -15,7 +16,7 @@
     if (window.ttvrun_plugin_loaded) return;
     window.ttvrun_plugin_loaded = true;
 
-    var VERSION = '1.7.7';
+    var VERSION = '1.8.0';
     var WORKER = 'https://ttvrun.kiro41032.workers.dev';
     var API_TV = 'https://inwebview.com';
     var API_MAIN = 'https://ttvrun.one';
@@ -715,8 +716,13 @@
             return Lampa.Player.play({ url: url, title: list[idx].name, tv: true });
         }
 
+        PL.on = true;
+        PL.ch = list[idx];
+        infoInit();
+
         data.onGetChannel = function (position) {
             var c = list[position] || list[0];
+            PL.ch = c;
             var channel = {
                 id: c.id, name: c.name, group: groupName(c), icons: [], original: c,
                 epg_id: c.epg_id, logo: c.logo,
@@ -794,6 +800,9 @@
             try { Lampa.Player.listener.remove('destroy', destroy); } catch (e) { /* ok */ }
             clearInterval(tm);
             update = null;
+            PL.on = false;
+            PL.ch = null;
+            infoClose();
         };
         try { Lampa.Player.listener.follow('destroy', destroy); } catch (e2) { /* ok */ }
     }
@@ -801,6 +810,162 @@
     function pctOf(prog) {
         var p = (nowSec() - prog.start) / (prog.stop - prog.start) * 100;
         return Math.round(Math.min(100, Math.max(0, p)));
+    }
+
+    /* ------------------------------------------- программа канала поверх плеера */
+
+    // Кнопка «Info» на пульте в плеере канала. Оверлей создаётся только по нажатию и целиком удаляется
+    // при закрытии: ни таймеров, ни анимаций, ни картинок, ни размытия — один статичный слой с текстом.
+    // Один слушатель клавиш на весь плагин, вне плеера он сразу выходит.
+    var PL = { on: false, ch: null };
+    var INFO = { el: null, list: null, rows: [], sel: 0, seq: 0 };
+
+    function infoStyle() {
+        if (document.getElementById('ttvrun-info-style')) return;
+        var st = document.createElement('style');
+        st.id = 'ttvrun-info-style';
+        st.appendChild(document.createTextNode(
+            '.ttv-info{position:fixed;top:0;left:0;right:0;bottom:0;z-index:100000;background:rgba(0,0,0,.8);color:#fff;' +
+            'font-size:1.15vw;line-height:1.3;display:-webkit-flex;display:flex;-webkit-align-items:center;align-items:center;' +
+            '-webkit-justify-content:center;justify-content:center}' +
+            '.ttv-info__card{width:52em;max-width:94%;max-height:82%;box-sizing:border-box;padding:1.5em 1.7em 1.1em;border-radius:1em;' +
+            'background:#16181e;display:-webkit-flex;display:flex;-webkit-flex-direction:column;flex-direction:column}' +
+            '.ttv-info__head{-webkit-flex-shrink:0;flex-shrink:0;padding-bottom:.9em;border-bottom:1px solid rgba(255,255,255,.12)}' +
+            '.ttv-info__ch{font-size:1.7em;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+            '.ttv-info__sub{margin-top:.15em;font-size:.8em;letter-spacing:.12em;color:rgba(255,255,255,.5)}' +
+            '.ttv-info__list{position:relative;margin-top:.7em;overflow:hidden;-webkit-flex:1 1 auto;flex:1 1 auto;min-height:12em}' +
+            '.ttv-info__day{padding:.7em 0 .3em .9em;font-size:.8em;letter-spacing:.08em;text-transform:uppercase;color:rgba(255,255,255,.45)}' +
+            '.ttv-info__row{display:-webkit-flex;display:flex;padding:.55em .8em .55em .65em;border-left:.25em solid transparent;border-radius:.3em}' +
+            '.ttv-info__row--past{opacity:.45}' +
+            '.ttv-info__row--sel{background:#2a2d37;border-left-color:#e8453c}' +
+            '.ttv-info__time{width:4.4em;-webkit-flex-shrink:0;flex-shrink:0;color:rgba(255,255,255,.65);font-size:1.05em}' +
+            '.ttv-info__body{-webkit-flex:1 1 auto;flex:1 1 auto;min-width:0}' +
+            '.ttv-info__name{font-size:1.2em}' +
+            '.ttv-info__row--now .ttv-info__name{font-size:1.45em;font-weight:600}' +
+            '.ttv-info__meta{margin-top:.25em;font-size:.85em;color:rgba(255,255,255,.65)}' +
+            '.ttv-info__live{color:#ff6a5f;font-weight:600}' +
+            '.ttv-info__bar{margin-top:.5em;height:.3em;border-radius:.15em;background:rgba(255,255,255,.18);overflow:hidden}' +
+            '.ttv-info__bar i{display:block;height:100%;background:#e8453c}' +
+            '.ttv-info__hint{-webkit-flex-shrink:0;flex-shrink:0;margin-top:.8em;padding-top:.8em;border-top:1px solid rgba(255,255,255,.12);' +
+            'font-size:.8em;color:rgba(255,255,255,.5);text-align:center}' +
+            '@media (max-width:767px){.ttv-info{font-size:2.6vw}}'
+        ));
+        document.body.appendChild(st);
+    }
+
+    function infoRowTop(r) {
+        var pv = r.previousSibling;
+        return pv && pv.className && pv.className.indexOf('ttv-info__day') >= 0 ? pv.offsetTop : r.offsetTop;
+    }
+
+    function infoSelect(n, jump) {
+        var rows = INFO.rows, L = INFO.list, r, top, bot;
+        if (!rows.length) return;
+        if (n < 0) n = 0;
+        if (n > rows.length - 1) n = rows.length - 1;
+        if (rows[INFO.sel]) rows[INFO.sel].className = rows[INFO.sel].className.replace(' ttv-info__row--sel', '');
+        INFO.sel = n;
+        r = rows[n];
+        r.className += ' ttv-info__row--sel';
+        if (jump) {      // при открытии: выбранная передача почти сверху, над ней виден хвост предыдущей
+            L.scrollTop = infoRowTop(rows[n > 0 ? n - 1 : 0]);
+            return;
+        }
+        top = infoRowTop(r);
+        bot = r.offsetTop + r.offsetHeight;
+        if (top < L.scrollTop) L.scrollTop = top;
+        else if (bot > L.scrollTop + L.clientHeight) L.scrollTop = bot - L.clientHeight;
+    }
+
+    function infoBuild(ch, lst) {
+        var now = nowSec(), cur = idxAt(lst, now), i, p, day = -1, d, cls, h = '', sel = cur, el, left;
+        if (sel < 0) {          // между передачами: выбираем ближайшую следующую (или последнюю)
+            sel = lst.length - 1;
+            for (i = 0; i < lst.length; i++) if (lst[i].start > now) { sel = i; break; }
+        }
+        for (i = 0; i < lst.length; i++) {
+            p = lst[i];
+            d = dayStartSec(p.start);
+            if (d !== day) { day = d; h += '<div class="ttv-info__day">' + esc(dayLabel(p.start)) + '</div>'; }
+            cls = 'ttv-info__row' + (p.stop <= now ? ' ttv-info__row--past' : '') + (i === cur ? ' ttv-info__row--now' : '');
+            h += '<div class="' + cls + '"><div class="ttv-info__time">' + fmtHM(p.start) + '</div><div class="ttv-info__body">' +
+                '<div class="ttv-info__name">' + esc(p.title) + '</div>';
+            if (i === cur) {
+                left = p.stop - now;
+                h += '<div class="ttv-info__meta"><span class="ttv-info__live">В ЭФИРЕ</span> \u00b7 до ' + fmtHM(p.stop) +
+                    ' \u00b7 осталось ' + fmtLeft(left) + '</div><div class="ttv-info__bar"><i style="width:' + pctOf(p) + '%"></i></div>';
+            }
+            h += '</div></div>';
+        }
+        infoStyle();
+        el = document.createElement('div');
+        el.className = 'ttv-info';
+        el.innerHTML = '<div class="ttv-info__card"><div class="ttv-info__head"><div class="ttv-info__ch">' + esc(ch.name) +
+            '</div><div class="ttv-info__sub">ТЕЛЕПРОГРАММА</div></div><div class="ttv-info__list">' + h +
+            '</div><div class="ttv-info__hint">Вверх / вниз \u2014 листать \u00b7 OK или Назад \u2014 закрыть</div></div>';
+        el.onclick = infoClose;
+        document.body.appendChild(el);
+        INFO.el = el;
+        INFO.list = el.querySelector('.ttv-info__list');
+        INFO.rows = el.querySelectorAll('.ttv-info__row');
+        INFO.sel = 0;
+        infoSelect(sel, true);
+    }
+
+    function infoClose() {
+        var el = INFO.el;
+        INFO.seq++;
+        INFO.el = null;
+        INFO.list = null;
+        INFO.rows = [];
+        if (el && el.parentNode) el.parentNode.removeChild(el);
+    }
+
+    function infoOpen() {
+        var c = PL.ch, my;
+        if (!c || INFO.el) return;
+        my = ++INFO.seq;
+        ensureEpg(c, function () {
+            if (my !== INFO.seq) return;
+            if (!c.epg_id) return infoNone();
+            syncTime(function () {
+                loadSched(c.epg_id, function (lst) {
+                    if (my !== INFO.seq || !PL.on || PL.ch !== c) return;
+                    if (!lst.length) return infoNone();
+                    infoBuild(c, lst);
+                });
+            });
+        });
+    }
+
+    function infoNone() {
+        try { Lampa.Noty.show('Для этого канала нет программы передач'); } catch (e) { /* ok */ }
+    }
+
+    function infoIsKey(e, k) {
+        return k === 457 || k === 165 || k === 73 || e.key === 'Info';
+    }
+
+    function infoInit() {
+        if (window.ttvrun_info_key) return;
+        window.ttvrun_info_key = true;
+        window.addEventListener('keydown', function (e) {
+            var k = e.keyCode || e.which, eat = false;
+            if (!PL.on) return;
+            if (INFO.el) {
+                if (k === 38) { infoSelect(INFO.sel - 1, false); eat = true; }
+                else if (k === 40) { infoSelect(INFO.sel + 1, false); eat = true; }
+                else if (k === 37 || k === 39) eat = true;
+                else if (k === 13 || k === 27 || k === 8 || k === 4 || k === 461 || k === 10009 || infoIsKey(e, k)) { infoClose(); eat = true; }
+            } else if (infoIsKey(e, k) && !e.repeat) {
+                infoOpen();
+                eat = true;
+            }
+            if (!eat) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+        }, true);
     }
 
     // list — каналы, которые сейчас на экране (в плеере ими можно листать), idx — с какого начать
@@ -2671,13 +2836,14 @@
         return { id: r.channel_id, name: r.channel_name, epg_id: r.system_id };
     }
 
-    // сначала идущие сейчас, потом ближайшие, дальше всё остальное в том же порядке, что на сайте
-    // (по времени, от старых к новым); дубли убираем
+    // сначала идущие сейчас, потом ближайшие, дальше записи (по времени, от старых к новым);
+    // дубли и прошедшие передачи без записи убираем
     function sortRecs(list) {
         var now = nowSec(), seen = {}, out = [], i, k, rank = { live: 0, soon: 1, rec: 2, past: 2 };
         for (i = 0; i < list.length; i++) {
             k = list[i].channel_id + '|' + list[i].time_begin;
             if (seen[k]) continue;
+            if (recState(list[i], now) === 'past') continue;     // прошла и записи нет — смотреть нечего
             seen[k] = 1;
             out.push(list[i]);
         }
@@ -2819,7 +2985,7 @@
         };
     }
 
-    // показываем все найденные передачи (как на сайте), в том числе без записи и с «взрослых» каналов
+    // показываем найденные передачи: идут сейчас, скоро будут или есть запись (в том числе с «взрослых» каналов)
     function recCards(list) {
         var out = [], now = nowSec(), i;
         for (i = 0; i < list.length; i++) out.push(recCard(list[i], now));
