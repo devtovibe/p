@@ -159,6 +159,30 @@
 
     /* ------------------------------------------ очередь, кэш, дедупликация */
 
+    var TLOG = [];
+
+    function tlog(url, t0, bad) {
+        var u = String(url).replace(/^https?:\/\/[^\/]+/, '').replace(/\?.*$/, '');
+        TLOG.push({ t: new Date().getTime(), ms: new Date().getTime() - t0, u: u, bad: !!bad });
+        if (TLOG.length > 60) TLOG.shift();
+    }
+
+    function debugOn() {
+        var v = Lampa.Storage.get('ttvrun_debug', false);
+        return v === true || v === 'true';
+    }
+
+    // «Показывать время загрузки»: что именно тормозит — сеть/воркер/сайт
+    function debugShow(label, since) {
+        var l = [], i, e;
+        if (!debugOn()) return;
+        for (i = 0; i < TLOG.length; i++) if (TLOG[i].t >= since) l.push(TLOG[i]);
+        l.sort(function (a, b) { return b.ms - a.ms; });
+        e = [];
+        for (i = 0; i < l.length && i < 4; i++) e.push(l[i].u + ' ' + l[i].ms + (l[i].bad ? ' (ошибка)' : ''));
+        Lampa.Noty.show(label + ': ' + (new Date().getTime() - since) + ' мс. Запросов: ' + l.length + '. Медленные: ' + e.join('; '));
+    }
+
     var MAX_PAR = 4;          // одновременных запросов к воркеру: больше — старый ТВ только захлёбывается
     var CACHE = {};
     var CACHE_N = 0;
@@ -190,8 +214,10 @@
         if (ttl) WAIT[url] = [[ok, fail]];
 
         job = function () {
+            var t0 = new Date().getTime();
             rawRequest(url, function (d) {
                 var w = (ttl && WAIT[url]) || [[ok, fail]], i;
+                tlog(url, t0);
                 ACTIVE--;
                 if (ttl) {
                     delete WAIT[url];
@@ -203,6 +229,7 @@
                 for (i = 0; i < w.length; i++) w[i][0](d);
             }, function (e) {
                 var w = (ttl && WAIT[url]) || [[ok, fail]], i;
+                tlog(url, t0, true);
                 ACTIVE--;
                 if (ttl) delete WAIT[url];
                 pump();
@@ -1945,24 +1972,76 @@
         return { title: title, results: toCards(films), more: true, coll: c.id, card_events: CARD_EVENTS };
     }
 
-    // грузим ленты параллельно, порядок сохраняем; пустые отбрасываем
-    function loadLines(jobs, tab, cb) {
-        var out = [], left = jobs.length, fails = 0;
+    // ленты в хранилище: после перезапуска Лампы показываем прошлые сразу, а свежие подтягиваем в фоне
+    var LS = null;
+    var LS_LIFE = 259200000;   // старше 3 суток не показываем
+    var lsTimer = null;
+
+    function lsAll() {
+        if (!LS) LS = pget('ttvrun_lines', 999999999999) || {};
+        return LS;
+    }
+
+    function lsGet(id) {
+        var e = lsAll()[id];
+        return (e && new Date().getTime() - e.t < LS_LIFE) ? e : null;
+    }
+
+    function lsPut(id, films) {
+        var slim = [], i, f;
+        if (id === 'fav') return;
+        for (i = 0; i < films.length; i++) {
+            f = films[i];
+            slim.push({ id: f.id, name: f.name, year: f.year, kp_rating: f.kp_rating, imdb_rating: f.imdb_rating, poster: f.poster });
+        }
+        lsAll()[id] = { t: new Date().getTime(), d: slim };
+        clearTimeout(lsTimer);
+        lsTimer = setTimeout(function () { pset('ttvrun_lines', LS); }, 800);
+    }
+
+    // грузим ленты параллельно, но отдаём по порядку по мере готовности (each) — первый экран не ждёт самую медленную.
+    // cb вызывается, когда готовы все
+    function loadLines(jobs, tab, cb, each) {
+        var out = [], got = [], left = jobs.length, fails = 0, ptr = 0;
         if (!left) return cb([], 0);
 
-        function done() {
-            var lines = [], i;
-            for (i = 0; i < out.length; i++) if (out[i]) lines.push(out[i]);
-            cb(lines, fails);
+        function flush() {
+            while (ptr < jobs.length && got[ptr]) {
+                if (out[ptr] && each) each(out[ptr]);
+                ptr++;
+            }
+        }
+
+        function finish(idx, line, failed) {
+            out[idx] = line;
+            got[idx] = true;
+            if (failed) fails++;
+            flush();
+            if (!--left) {
+                var lines = [], i;
+                for (i = 0; i < out.length; i++) if (out[i]) lines.push(out[i]);
+                cb(lines, fails);
+            }
         }
 
         jobs.forEach(function (c, idx) {
-            request(API_FILMS + '/api/films' + qs({ collection: c.id, limit: LINE }), function (j) {
-                out[idx] = lineData(c, tab, j.films || []);
-                if (!--left) done();
+            var url = API_FILMS + '/api/films' + qs({ collection: c.id, limit: LINE });
+            var st = c.id === 'fav' ? null : lsGet(c.id);
+
+            if (st) {
+                setTimeout(function () { finish(idx, lineData(c, tab, st.d), false); }, 0);
+                if (new Date().getTime() - st.t > LINE_TTL) {
+                    setTimeout(function () {
+                        request(url, function (j) { lsPut(c.id, j.films || []); }, function () { }, { ttl: LINE_TTL });
+                    }, 4000);
+                }
+                return;
+            }
+            request(url, function (j) {
+                lsPut(c.id, j.films || []);
+                finish(idx, lineData(c, tab, j.films || []), false);
             }, function () {
-                fails++;
-                if (!--left) done();
+                finish(idx, null, true);
             }, { ttl: c.id === 'fav' ? 0 : LINE_TTL });
         });
     }
@@ -1984,20 +2063,39 @@
 
         comp.create = function () {
             var self = this;
+            var t0 = new Date().getTime();
+            var built = false, buffer = [];
             this.activity.loader(true);
             getCollections(function (cols) {
                 var plan = homePlan(tab, cols);
                 var jobs = [];
+                var canAppend = typeof comp.append === 'function';
                 if (tab === 'all' && findCol(cols, 'fav')) jobs.push({ id: 'fav', title: 'Избранное' });
                 jobs = jobs.concat(plan.first);
+
+                // первая готовая лента сразу строит экран, остальные дорисовываются по мере прихода
+                function each(line) {
+                    if (!canAppend) { buffer.push(line); return; }
+                    if (!built) {
+                        built = true;
+                        self.build([line]);
+                        debugShow('Первый экран', t0);
+                    } else {
+                        try { comp.append(line); } catch (e) { /* ok */ }
+                    }
+                }
+
                 loadLines(jobs, tab, function (lines, fails) {
-                    if (!lines.length) {
+                    if (!canAppend) {
+                        if (lines.length) { built = true; self.build(lines); debugShow('Первый экран', t0); }
+                    }
+                    if (!built) {
                         return self.empty(fails ? errText({ code: 'network_error' }) : 'Ничего не найдено');
                     }
                     queue = plan.rest;
                     if (queue.length) comp.next = loadMore;
-                    self.build(lines);
-                });
+                    debugShow('Все ленты первого экрана', t0);
+                }, each);
             }, function (e) { self.empty(errText(e)); });
             return this.render();
         };
@@ -2410,6 +2508,8 @@
         GUIDE = {};
         CACHE = {};
         CACHE_N = 0;
+        LS = null;
+        pdel('ttvrun_lines');
         pdel('ttvrun_c_coll');
         pdel('ttvrun_c_genre');
         pdel('ttvrun_c_country');
@@ -2475,6 +2575,11 @@
             component: 'ttvrun',
             param: { name: 'ttvrun_left_filter', type: 'trigger', 'default': true },
             field: { name: 'Фильтры по «влево» (ТВ)', description: 'В разделе «Торрент-Фильмы» нажатие «влево» на самой левой карточке открывает фильтры. Выключи, если нужно, чтобы там открывалось меню Лампы' }
+        });
+        Lampa.SettingsApi.addParam({
+            component: 'ttvrun',
+            param: { name: 'ttvrun_debug', type: 'trigger', 'default': false },
+            field: { name: 'Показывать время загрузки', description: 'При открытии фильмов выводит, сколько заняла загрузка и какие запросы самые медленные. Нужно, чтобы понять, что тормозит' }
         });
         Lampa.SettingsApi.addParam({
             component: 'ttvrun',
