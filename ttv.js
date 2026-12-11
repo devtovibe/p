@@ -14,13 +14,18 @@
     if (window.ttvrun_plugin_loaded) return;
     window.ttvrun_plugin_loaded = true;
 
-    var VERSION = '1.7.3';
+    var VERSION = '1.7.5';
     var WORKER = 'https://ttvrun.kiro41032.workers.dev';
     var API_TV = 'https://inwebview.com';
     var API_MAIN = 'https://ttvrun.one';
     var FAV_KEY = 'ttvrun_favs';
     var API_FILMS = 'https://streamoteka.com';
     var PAGE = 60;
+
+    // ноти включены только для входа/выхода из аккаунта (passFlow/logoutFlow), остальные выключены.
+    // NOTIFY = true — вернуть все уведомления
+    var NOTIFY = false;
+    function noty(t) { if (NOTIFY) { try { Lampa.Noty.show(t); } catch (e) { /* ok */ } } }
 
     var ICON_TV = '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7" width="18" height="13" rx="2"></rect><polyline points="8 2 12 6 16 2"></polyline></svg>';
     var ICON_FILM = '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"></rect><line x1="7" y1="4" x2="7" y2="20"></line><line x1="17" y1="4" x2="17" y2="20"></line><line x1="3" y1="12" x2="21" y2="12"></line></svg>';
@@ -626,7 +631,7 @@
         request(API_TV + '/api/categories', function (j) {
             catsCache = j.categories || [];
             cb(catsCache);
-        }, function (e) { Lampa.Noty.show(errText(e)); });
+        }, function (e) { noty(errText(e)); });
     }
 
     function groupName(ch) {
@@ -698,7 +703,7 @@
                 epg_id: c.epg_id, logo: c.logo,
                 url: position === idx && data.url ? data.url : streamSync(c)
             };
-            if (!channel.url) Lampa.Noty.show(errText({ code: SYNC_ERR || 'state_error' }));
+            if (!channel.url) noty(errText({ code: SYNC_ERR || 'state_error' }));
             data.url = '';
             prefetch(list, position);
 
@@ -783,9 +788,9 @@
     function playChannels(list, idx) {
         var ch = list[idx];
         if (!ch) return;
-        Lampa.Noty.show('Загрузка потока…');
+        noty('Загрузка потока…');
         syncTime(function () { });
-        getStream(ch, function (url) { openPlayer(list, idx, url); }, function (e) { Lampa.Noty.show(errText(e)); });
+        getStream(ch, function (url) { openPlayer(list, idx, url); }, function (e) { noty(errText(e)); });
     }
 
     function ChannelsComponent(object) {
@@ -935,7 +940,7 @@
             var cached = !!(INFO[ch.id] && INFO[ch.id].d);
             if (menuOpen) return;
             menuOpen = true;
-            if (!cached) Lampa.Noty.show('Загрузка…');
+            if (!cached) noty('Загрузка…');
             loadInfo(ch.id, function (j) {
                 var items = [], b = j && j.broadcaster;
                 if (destroyed) { menuOpen = false; return; }
@@ -956,7 +961,7 @@
                     if (a.act === 'fav') {
                         var added = toggleFav(ch);
                         el.toggleClass('isfav', added);
-                        Lampa.Noty.show(added ? 'Добавлено в избранное' : 'Убрано из избранного');
+                        noty(added ? 'Добавлено в избранное' : 'Убрано из избранного');
                         if (cat === 'fav' && !added) reload();
                         else { Lampa.Controller.toggle('content'); repaint(); }
                     } else if (a.act === 'epg') {
@@ -1058,7 +1063,7 @@
                 listBody.append($('<div class="ttv-msg"></div>').text(errText(e)));
                 self.activity.loader(false);
                 if (!firstDone) { firstDone = true; self.activity.toggle(); }
-            } else Lampa.Noty.show(errText(e));
+            } else noty(errText(e));
         }
 
         function more(first) {
@@ -1110,7 +1115,7 @@
                     listBody.append($('<div class="ttv-msg"></div>').text(errText(e)));
                     self.activity.loader(false);
                     if (!firstDone) { firstDone = true; self.activity.toggle(); }
-                } else Lampa.Noty.show(errText(e));
+                } else noty(errText(e));
             });
         }
 
@@ -1444,7 +1449,7 @@
             collCache = j.collections || [];
             pset('ttvrun_c_coll', collCache);
             cb(collCache);
-        }, function (e) { if (fail) fail(e); else Lampa.Noty.show(errText(e)); });
+        }, function (e) { if (fail) fail(e); else noty(errText(e)); });
     }
 
     function getGenres(cb, fail) {
@@ -1456,7 +1461,7 @@
             genreCache = j.genres || [];
             pset('ttvrun_c_genre', genreCache);
             cb(genreCache);
-        }, function (e) { if (fail) fail(e); else Lampa.Noty.show(errText(e)); });
+        }, function (e) { if (fail) fail(e); else noty(errText(e)); });
     }
 
     function getCountries(cb, fail) {
@@ -1468,7 +1473,7 @@
             countryCache = j.countries || [];
             pset('ttvrun_c_country', countryCache);
             cb(countryCache);
-        }, function (e) { if (fail) fail(e); else Lampa.Noty.show(errText(e)); });
+        }, function (e) { if (fail) fail(e); else noty(errText(e)); });
     }
 
     function fileLabel(f, fl) {
@@ -1511,7 +1516,7 @@
     function chooseFile(f, files) {
         var list = [], i, fl;
         for (i = 0; i < files.length; i++) if (files[i].url) list.push(files[i]);
-        if (!list.length) return Lampa.Noty.show('Нет доступных файлов');
+        if (!list.length) return noty('Нет доступных файлов');
         if (list.length === 1) return playFiles(f, list, 0);
 
         var seasons = {}, keys = [], serial = false, key;
@@ -1546,10 +1551,10 @@
     }
 
     function openFilm(f) {
-        Lampa.Noty.show('Загрузка…');
+        noty('Загрузка…');
         request(API_FILMS + '/api/films/' + f.id + '/files', function (j) {
             chooseFile(f, j.files || []);
-        }, function (e) { Lampa.Noty.show(errText(e)); }, { hi: true });
+        }, function (e) { noty(errText(e)); }, { hi: true });
     }
 
     /* ------------------------------------- Фильмы: состояние фильтра, карточки */
@@ -1705,9 +1710,13 @@
 
     // фильм сайта -> обычная карточка Лампы (вертикальный постер, оценка, год).
     // id с префиксом, чтобы не пересекаться с TMDB-закладками/историей Лампы
+    var FILM_BY_KEY = {};
+    function filmKey(title, year) { return trim(title) + '|' + trim(year); }
+
     function toCard(f) {
         var kp = parseFloat(f.kp_rating), im = parseFloat(f.imdb_rating);
         var p = poster(f.poster);
+        FILM_BY_KEY[filmKey(f.name, f.year || '')] = f;
         return {
             id: 'ttv' + f.id,
             title: f.name,
@@ -1727,10 +1736,156 @@
         return out;
     }
 
+    /* ------------------------------------- Фильмы: избранное (добавить / убрать) */
+
+    // id -> true/false: что уже меняли в этой сессии (в закэшированных лентах флаг f.fav может быть старым)
+    var FAVS = {};
+
+    function filmFav(f) {
+        return FAVS.hasOwnProperty(f.id) ? FAVS[f.id] : !!f.fav;
+    }
+
+    // POST /api/films/{id}/favourite — добавить, DELETE — убрать. Нужен вход в аккаунт.
+    // Сам запрос уходит воркеру как простой POST (text/plain, без preflight), нужный метод — в параметре m;
+    // воркер шлёт его на сайт с сессией и заголовком x-csrf-token
+    function favCall(f, on, ok, fail) {
+        var x = new XMLHttpRequest();
+        x.open('POST', withProxy(API_FILMS + '/api/films/' + f.id + '/favourite') + '&m=' + (on ? 'POST' : 'DELETE'), true);
+        x.timeout = 15000;
+        x.setRequestHeader('Content-Type', 'text/plain;charset=UTF-8');
+        x.onload = function () {
+            var j = null;
+            try { j = JSON.parse(x.responseText); } catch (e) { j = null; }
+            if (x.status >= 200 && x.status < 300 && j && j.success) ok(!!j.favourite);
+            else fail({ code: codeFrom(x.responseText) || ('http_' + x.status), status: x.status });
+        };
+        x.onerror = function () { fail({ code: 'network_error', status: 0 }); };
+        x.ontimeout = function () { fail({ code: 'timeout', status: 0 }); };
+        x.send('');
+    }
+
+    function toggleFilmFav(f, done) {
+        var want = !filmFav(f);
+        favCall(f, want, function (state) {
+            FAVS[f.id] = state;
+            f.fav = state;
+            noty(state ? 'Добавлено в избранное' : 'Убрано из избранного');
+            if (done) done(state);
+        }, function (e) {
+            noty(errText(e));
+        });
+    }
+
+    // открыта сетка «Избранное» — перерисовать, чтобы убранный фильм исчез
+    function refreshFavGrid() {
+        var a = null;
+        try { a = Lampa.Activity.active(); } catch (e) { a = null; }
+        if (a && a.component === COMP && a.coll === 'fav') openState(fstate(a), false);
+    }
+
+    // долгое нажатие ОК на карточке
+    var MENU_AT = 0;
+    function filmMenu(f) {
+        var on = filmFav(f);
+        if (Date.now() - MENU_AT < 1000) return;
+        MENU_AT = Date.now();
+        selectList(f.name, [
+            { title: 'Смотреть', act: 'play' },
+            { title: on ? 'Убрать из избранного' : 'В избранное', act: 'fav' }
+        ], function (a) {
+            try { Lampa.Controller.toggle('content'); } catch (e) { /* ok */ }
+            if (a.act === 'play') {
+                setTimeout(function () { openFilm(f); }, 50);
+                return;
+            }
+            toggleFilmFav(f, function (state) { if (!state) refreshFavGrid(); });
+        });
+    }
+
     var CARD_EVENTS = {
-        onEnter: function (target, d) { if (d && d.ttv_film) openFilm(d.ttv_film); },
-        onMenu: function () { }
+        onEnter: function (target, d) { if (LONG_ACTIVE) return; if (d && d.ttv_film) openFilm(d.ttv_film); },
+        onMenu: function (target, d) { if (d && d.ttv_film) filmMenu(d.ttv_film); }
     };
+
+
+    /* ------------------------------ Фильмы: долгое касание на телефоне */
+
+    var LONG_ACTIVE = false;
+
+    function bindFilm(el, f) {
+        try {
+            if (el && el.nodeType !== 1 && el[0]) el = el[0];
+            if (el && el.nodeType === 1) el.__ttvFilm = f;
+        } catch (e) { /* ok */ }
+    }
+
+    // карточка нашего раздела? (раздел «Фильмы» или лента «Фильмы и сериалы» в поиске)
+    function ourArea(card) {
+        var a = null, p = card, t;
+        try { a = Lampa.Activity.active(); } catch (e) { a = null; }
+        if (a && a.component === COMP) return true;
+        while (p && p !== document.body) {
+            if (p.classList && p.classList.contains('items-line')) {
+                t = p.querySelector('.items-line__title');
+                return !!t && trim(t.textContent) === 'Фильмы и сериалы';
+            }
+            p = p.parentNode;
+        }
+        return false;
+    }
+
+    function filmFromTarget(el) {
+        var c = el, t, y;
+        while (c && c !== document.body) {
+            if (c.classList && c.classList.contains('card')) break;
+            c = c.parentNode;
+        }
+        if (!c || c === document.body) return null;
+        if (c.__ttvFilm) return c.__ttvFilm;
+        if (!ourArea(c)) return null;
+        t = c.querySelector('.card__title');
+        y = c.querySelector('.card__age');
+        if (!t) return null;
+        return FILM_BY_KEY[filmKey(t.textContent, y ? y.textContent : '')] || FILM_BY_KEY[filmKey(t.textContent, '')] || null;
+    }
+
+    function addTouchLong() {
+        var timer = 0, sx = 0, sy = 0;
+        if (window.ttvrun_touch_long) return;
+        window.ttvrun_touch_long = true;
+
+        function stop() { if (timer) { clearTimeout(timer); timer = 0; } }
+
+        document.addEventListener('touchstart', function (e) {
+            var t = e.touches && e.touches[0], f;
+            stop();
+            if (!t || e.touches.length > 1) return;
+            f = filmFromTarget(e.target);
+            if (!f) return;
+            sx = t.clientX; sy = t.clientY;
+            timer = setTimeout(function () {
+                timer = 0;
+                LONG_ACTIVE = true;
+                filmMenu(f);
+            }, 550);
+        }, true);
+
+        document.addEventListener('touchmove', function (e) {
+            var t = e.touches && e.touches[0];
+            if (t && (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10)) stop();
+        }, true);
+
+        function release(e) {
+            stop();
+            if (LONG_ACTIVE) {
+                // не даём отпусканию пальца превратиться в клик по карточке или по пункту меню
+                if (e && e.cancelable) { try { e.preventDefault(); } catch (x) { /* ok */ } }
+                setTimeout(function () { LONG_ACTIVE = false; }, 400);
+            }
+        }
+        document.addEventListener('touchend', release, true);
+        document.addEventListener('touchcancel', release, true);
+    }
 
     function rightFilterOn() {
         var tv = true;
@@ -1902,7 +2057,7 @@
                 });
             }
             getGenres(build, function () { build([]); });
-        }, function (e) { Lampa.Noty.show(errText(e)); backToContent(); });
+        }, function (e) { noty(errText(e)); backToContent(); });
     }
 
     /* ------------------------------------------ Фильмы: общие хуки компонента */
@@ -2207,7 +2362,8 @@
 
         comp.cardRender = function (obj, element, card) {
             card.onEnter = CARD_EVENTS.onEnter.bind(null, null, element);
-            card.onMenu = CARD_EVENTS.onMenu;
+            card.onMenu = CARD_EVENTS.onMenu.bind(null, null, element);
+            try { if (element && element.ttv_film && card.render) bindFilm(card.render(), element.ttv_film); } catch (e) { /* ok */ }
         };
 
         comp.filter = function () { filterMenu(st); };
@@ -2370,13 +2526,13 @@
         var now = nowSec();
         var ch = { id: r.channel_id, name: r.channel_name, epg_id: r.system_id };
         if (r.time_begin <= now && r.etime > now) return playChannels([ch], 0);
-        Lampa.Noty.show('Загрузка…');
+        noty('Загрузка…');
         getStream(ch, function (url) {
             var m = /\/([0-9a-f]{32,64})\/playlist\.m3u8/.exec(url), u;
-            if (!m) return Lampa.Noty.show('Не удалось получить ключ архива');
+            if (!m) return noty('Не удалось получить ключ архива');
             u = 'https://tapitv.com/archive.m3u8' + qs({ channel_id: r.system_id, btime: r.time_begin, etime: r.etime, token: m[1] });
             Lampa.Player.play({ url: u, title: ptitle(r.name) + ' \u00b7 ' + r.channel_name });
-        }, function (e) { Lampa.Noty.show(errText(e)); });
+        }, function (e) { noty(errText(e)); });
     }
 
     function pickCard(d) {
@@ -2394,7 +2550,7 @@
             var out = [], cc, rc, fc;
             if (--left) return;
             if (my !== searchSeq) return;     // уже ищут другое слово
-            if (fails === 3) Lampa.Noty.show(errText(lastErr));
+            if (fails === 3) noty(errText(lastErr));
             fc = toCards(res.f);
             cc = chanCards(res.c);
             rc = recCards(res.r);
@@ -2440,7 +2596,7 @@
             page(object, function (data) {
                 if (!data.results.length) return self.empty();
                 self.build(data);
-            }, function (e) { Lampa.Noty.show(errText(e)); self.empty(); });
+            }, function (e) { noty(errText(e)); self.empty(); });
             return this.render();
         };
 
@@ -2657,6 +2813,7 @@
         addMenu();
         addHeadFilter();
         addEdgeFilter();
+        addTouchLong();
     }
 
     if (window.appready) start();
