@@ -14,7 +14,7 @@
     if (window.ttvrun_plugin_loaded) return;
     window.ttvrun_plugin_loaded = true;
 
-    var VERSION = '1.7.2';
+    var VERSION = '1.7.3';
     var WORKER = 'https://ttvrun.kiro41032.workers.dev';
     var API_TV = 'https://inwebview.com';
     var API_MAIN = 'https://ttvrun.one';
@@ -277,7 +277,7 @@
             '.ttv-chan__img{max-width:80%;max-height:80%;object-fit:contain;opacity:0}' +
             '.ttv-chan.loaded .ttv-chan__img{opacity:1}' +
             '.ttv-chan__fb{font-size:1.3em;font-weight:600;overflow:hidden;max-height:3.2em}' +
-            '.ttv-chan__num{position:absolute;top:50%;right:100%;margin-right:.5em;margin-top:-.7em;font-size:1.9em;font-weight:600;opacity:.5}' +
+            '.ttv-chan__num{position:absolute;top:50%;right:100%;margin-right:.5em;margin-top:-.7em;font-size:1.9em;font-weight:600;color:#fff;opacity:.5}' +
             '.ttv-chan__tag{position:absolute;top:.5em;right:.6em;font-size:.9em;opacity:.8}' +
             '.ttv-chan.active::before,.ttv-chan.focus::before{content:"";position:absolute;top:-.5em;left:-.5em;right:-.5em;bottom:-.5em;border:.3em solid #fff;border-radius:1.4em;opacity:.4}' +
             '.ttv-chan.focus::before{opacity:1}' +
@@ -371,14 +371,17 @@
         };
     }
 
-    function selectList(title, items, onSelect) {
+    function selectList(title, items, onSelect, onClose) {
         var back = 'content';
         try { back = Lampa.Controller.enabled().name; } catch (e) { back = 'content'; }
         Lampa.Select.show({
             title: title,
             items: items,
             onSelect: function (a) { onSelect(a); },
-            onBack: function () { Lampa.Controller.toggle(back); }
+            onBack: function () {
+                Lampa.Controller.toggle(back);
+                if (onClose) onClose();
+            }
         });
     }
 
@@ -918,12 +921,24 @@
 
         /* ---------- долгое нажатие: избранное / телепрограмма / автор ---------- */
 
+        var menuOpen = false;
+
+        // Меню Лампы поверх нашего экрана: после него заново рисуем то, что на экране заполняется данными
+        // (строки «что идёт» на карточках и расписание справа), чтобы ничего не осталось пустым
+        function repaint() {
+            if (destroyed) return;
+            try { refreshCards(); } catch (e) { /* ok */ }
+            if (shown) { try { renderProg(shown); } catch (e2) { /* ok */ } }
+        }
+
         function longMenu(ch, el) {
-            self.activity.loader(true);
+            var cached = !!(INFO[ch.id] && INFO[ch.id].d);
+            if (menuOpen) return;
+            menuOpen = true;
+            if (!cached) Lampa.Noty.show('Загрузка…');
             loadInfo(ch.id, function (j) {
                 var items = [], b = j && j.broadcaster;
-                if (destroyed) return;
-                self.activity.loader(false);
+                if (destroyed) { menuOpen = false; return; }
                 fillInfo(ch, j);
 
                 items.push({ title: isFav(ch.id) ? 'Убрать из избранного' : 'В избранное', act: 'fav' });
@@ -937,12 +952,13 @@
                 }
 
                 selectList(ch.name, items, function (a) {
+                    menuOpen = false;
                     if (a.act === 'fav') {
                         var added = toggleFav(ch);
                         el.toggleClass('isfav', added);
                         Lampa.Noty.show(added ? 'Добавлено в избранное' : 'Убрано из избранного');
                         if (cat === 'fav' && !added) reload();
-                        else Lampa.Controller.toggle('content');
+                        else { Lampa.Controller.toggle('content'); repaint(); }
                     } else if (a.act === 'epg') {
                         Lampa.Activity.push({ url: '', title: 'Телепрограмма', component: 'ttvrun_epg', page: 1, channel: favSnap(ch) });
                     } else if (a.act === 'author') {
@@ -951,6 +967,9 @@
                             cat: 'author', author: b.user_id, authorName: b.name
                         });
                     }
+                }, function () {
+                    menuOpen = false;
+                    repaint();
                 });
             });
         }
