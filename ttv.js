@@ -2671,9 +2671,10 @@
         return { id: r.channel_id, name: r.channel_name, epg_id: r.system_id };
     }
 
-    // сначала идущие сейчас, потом ближайшие, потом записи, потом прошедшие; дубли убираем
+    // сначала идущие сейчас, потом ближайшие, дальше всё остальное в том же порядке, что на сайте
+    // (по времени, от старых к новым); дубли убираем
     function sortRecs(list) {
-        var now = nowSec(), seen = {}, out = [], i, k, rank = { live: 0, soon: 1, rec: 2, past: 3 };
+        var now = nowSec(), seen = {}, out = [], i, k, rank = { live: 0, soon: 1, rec: 2, past: 2 };
         for (i = 0; i < list.length; i++) {
             k = list[i].channel_id + '|' + list[i].time_begin;
             if (seen[k]) continue;
@@ -2683,8 +2684,7 @@
         out.sort(function (a, b) {
             var ra = rank[recState(a, now)], rb = rank[recState(b, now)], d;
             if (ra !== rb) return ra - rb;
-            d = a.time_begin - b.time_begin;
-            return ra <= 1 ? d : -d;
+            return a.time_begin - b.time_begin;
         });
         return out;
     }
@@ -2864,10 +2864,17 @@
             if (fails === 3) noty(errText(lastErr));
             fc = toCards(res.f);
             cc = chanCards(res.c);
-            rc = recCards(res.r.slice(0, REC_SHOW));
+            var hot = [], rest = [], hc, k, st;
+            for (k = 0; k < res.r.length; k++) {
+                st = recState(res.r[k], nowSec());
+                if (st === 'live' || st === 'soon') hot.push(res.r[k]); else rest.push(res.r[k]);
+            }
+            hc = recCards(hot.slice(0, REC_SHOW));
+            rc = recCards(rest.slice(0, REC_SHOW));
             if (fc.length) out.push({ title: 'Фильмы и сериалы', results: fc, more: res.f.length >= SEARCH_N, ttv_kind: 'films', ttv_q: q, card_events: CARD_EVENTS });
             if (cc.length) out.push({ title: 'Телеканалы', results: cc, more: res.ct > res.c.length, ttv_kind: 'chan', ttv_q: q });
-            if (rc.length) out.push({ title: 'Передачи и записи', results: rc, more: res.r.length > rc.length, ttv_kind: 'epg', ttv_q: q });
+            if (hc.length) out.push({ title: 'Сейчас в эфире и скоро', results: hc, more: hot.length > hc.length, ttv_kind: 'epg', ttv_q: q });
+            if (rc.length) out.push({ title: 'Передачи и записи', results: rc, more: rest.length > rc.length, ttv_kind: 'epg', ttv_q: q });
             done(out);
         }
 
