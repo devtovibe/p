@@ -109,7 +109,7 @@
     function xhrGet(url, good, bad) {
         var x = new XMLHttpRequest();
         x.open('GET', url, true);
-        x.timeout = 20000;
+        x.timeout = 12000;
         x.setRequestHeader('Accept', 'application/json');
         x.onload = function () {
             try { LASTX = x.getResponseHeader('X-TTV') || ''; } catch (e) { LASTX = ''; }
@@ -125,7 +125,7 @@
         var net = new Lampa.Reguest();
         net.native(url, function (r) { good(r); }, function (e) {
             bad(codeFrom(e) || 'network_error', e && e.status ? e.status : 0);
-        }, false, { dataType: 'text', timeout: 20000 });
+        }, false, { dataType: 'text', timeout: 12000 });
     }
 
     function rawRequest(url, ok, fail) {
@@ -138,6 +138,7 @@
             if (typeof d === 'string') {
                 try { d = JSON.parse(d); } catch (e) { return fail({ code: 'invalid_response' }); }
             }
+            if (d && d._ttv) LASTX = d._ttv;
             if (!d || d.success === false) return fail({ code: (d && d.error) || 'error' });
             ok(d);
         }
@@ -160,12 +161,41 @@
         xhrGet(full, good, bad);
     }
 
+    // «страховка» от зависших запросов: если ответа нет HEDGE_MS (или пришла ошибка) — шлём второй такой же;
+    // кто ответит первым, тот и победил. Зависший запрос больше не держит экран 12–20 секунд
+    var HEDGE_MS = 3500;
+
+    function hedged(url, ok, fail) {
+        var fin = false, started = 0, running = 0, timer = null;
+
+        function start() {
+            started++;
+            running++;
+            rawRequest(url, function (d) {
+                running--;
+                if (fin) return;
+                fin = true;
+                clearTimeout(timer);
+                ok(d);
+            }, function (e) {
+                running--;
+                if (fin) return;
+                if (started < 2) { clearTimeout(timer); start(); }
+                else if (!running) { fin = true; fail(e); }
+            });
+        }
+
+        start();
+        timer = setTimeout(function () { if (!fin && started < 2) start(); }, HEDGE_MS);
+    }
+
     /* ------------------------------------------ очередь, кэш, дедупликация */
 
     var TLOG = [];
 
     function tlog(url, t0, bad) {
-        var u = String(url).replace(/^https?:\/\/[^\/]+/, '').replace(/\?.*$/, '');
+        var u = String(url).replace(/^https?:\/\/[^\/]+/, ''), c = /[?&]collection=([^&]*)/.exec(u);
+        u = u.replace(/\?.*$/, '') + (c ? '[' + c[1] + ']' : '');
         TLOG.push({ t: new Date().getTime(), ms: new Date().getTime() - t0, u: u, bad: !!bad, h: LASTX });
         LASTX = '';
         if (TLOG.length > 60) TLOG.shift();
@@ -220,7 +250,7 @@
         job = function () {
             var t0 = new Date().getTime();
             LASTX = '';
-            rawRequest(url, function (d) {
+            hedged(url, function (d) {
                 var w = (ttl && WAIT[url]) || [[ok, fail]], i;
                 tlog(url, t0);
                 ACTIVE--;
@@ -2008,27 +2038,37 @@
     // грузим ленты параллельно, но отдаём по порядку по мере готовности (each) — первый экран не ждёт самую медленную.
     // cb вызывается, когда готовы все
     function loadLines(jobs, tab, cb, each) {
-        var out = [], got = [], left = jobs.length, fails = 0, ptr = 0;
+        var out = [], got = [], shown = [], left = jobs.length, fails = 0, t0 = new Date().getTime();
+        var GRACE = 1200;   // дольше ждать отстающую ленту не будем: показываем те, что уже пришли
         if (!left) return cb([], 0);
 
         function flush() {
-            while (ptr < jobs.length && got[ptr]) {
-                if (out[ptr] && each) each(out[ptr]);
-                ptr++;
+            var i, late = new Date().getTime() - t0 > GRACE, blocked = false;
+            for (i = 0; i < jobs.length; i++) {
+                if (shown[i]) continue;
+                if (got[i]) {
+                    if (!blocked || late) {
+                        shown[i] = true;
+                        if (out[i] && each) each(out[i]);
+                    }
+                } else blocked = true;
             }
         }
 
         function finish(idx, line, failed) {
+            var lines, i;
             out[idx] = line;
             got[idx] = true;
             if (failed) fails++;
             flush();
             if (!--left) {
-                var lines = [], i;
+                lines = [];
                 for (i = 0; i < out.length; i++) if (out[i]) lines.push(out[i]);
                 cb(lines, fails);
             }
         }
+
+        if (each) setTimeout(flush, GRACE + 50);
 
         jobs.forEach(function (c, idx) {
             var url = API_FILMS + '/api/films' + qs({ collection: c.id, limit: LINE });
