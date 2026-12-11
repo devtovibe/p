@@ -1750,7 +1750,7 @@
     // воркер шлёт его на сайт с сессией и заголовком x-csrf-token
     function favCall(f, on, ok, fail) {
         var x = new XMLHttpRequest();
-        x.open('POST', withProxy(API_FILMS + '/api/films/' + f.id + '/favourite') + '&m=' + (on ? 'POST' : 'DELETE'), true);
+        x.open('POST', WORKER + '/?m=' + (on ? 'POST' : 'DELETE') + '&url=' + encodeURIComponent(API_FILMS + '/api/films/' + f.id + '/favourite'), true);
         x.timeout = 15000;
         x.setRequestHeader('Content-Type', 'text/plain;charset=UTF-8');
         x.onload = function () {
