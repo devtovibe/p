@@ -8,7 +8,7 @@
  *
  * Все запросы идут через воркер ttvrun-worker.js (адрес зашит ниже в WORKER, ключа нет).
  * Настройки → «Торрент-ТВ»: «Войти в аккаунт» / «Выйти из аккаунта» — плагин отправляет почту
- * и пароль воркеру (POST /login), воркер входит на сайт и держит сессию. В Lampa пароль не хранится.
+ * и пароль воркеру (POST /login), воркер входит на сайт и держит сессию. В Lampa пароль хранится только до первого успешного входа.
  */
 (function () {
     'use strict';
@@ -16,7 +16,7 @@
     if (window.ttvrun_plugin_loaded) return;
     window.ttvrun_plugin_loaded = true;
 
-    var VERSION = '1.8.0';
+    var VERSION = '1.8.1';
     var WORKER = 'https://ttvrun.kiro41032.workers.dev';
     var API_TV = 'https://inwebview.com';
     var API_MAIN = 'https://ttvrun.one';
@@ -3229,24 +3229,33 @@
         });
     }
 
-    // пункт 2: только пароль; после ввода сразу вход. Пароль нигде не хранится — уходит воркеру
+    // пункт 2: только пароль; после ввода сразу вход.
+    // Введённый пароль помнится до первого успешного входа (чтобы при ошибке не вводить заново),
+    // после успешного входа стирается из Лампы — дальше им владеет только воркер.
+    var PASS_DRAFT = '';
+
     function passFlow() {
         var email = savedEmail();
         if (!workerBase()) return Lampa.Noty.show(errText({ code: 'no_proxy' }));
         if (!email) return Lampa.Noty.show('Сначала укажи почту');
-        Lampa.Input.edit({ free: true, title: 'Пароль', nosave: true, value: '' }, function (pass) {
+        if (!PASS_DRAFT) PASS_DRAFT = String(Lampa.Storage.get('ttvrun_pass_draft', '') || '');
+        Lampa.Input.edit({ free: true, title: 'Пароль', nosave: true, value: PASS_DRAFT }, function (pass) {
             if (!pass) return;
+            PASS_DRAFT = pass;
+            Lampa.Storage.set('ttvrun_pass_draft', pass);
             Lampa.Noty.show('Вход…');
             setLoginStatus('Вхожу…');
             workerCall('POST', '/login', { email: email, password: pass }, function (j) {
                 if (j && j.success) {
+                    PASS_DRAFT = '';
+                    Lampa.Storage.set('ttvrun_pass_draft', '');
                     resetCaches();
                     Lampa.Noty.show('Вход выполнен' + (j.persisted ? '' : ' (у воркера нет KV — после его перезапуска войди снова)'));
                 } else {
                     var code = j && j.error;
                     Lampa.Noty.show(code === 'login_failed' && j.detail
                         ? 'Не удалось войти: ' + String(j.detail).replace(/^login:/, '')
-                        : errText({ code: code }));
+                        : errText({ code: code }) + (j && j.detail ? ' [' + String(j.detail) + ']' : ''));
                 }
                 refreshLoginStatus();
             });
