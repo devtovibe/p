@@ -12274,7 +12274,6 @@
   })();
 
   var HealthCheck = (function () {
-    var TTL = 6 * 3600 * 1000;
     var TIMEOUT = 8000;
     var PARALLEL = 6;
     var RETRY_DELAYS = [0, 3000, 6000];
@@ -12347,9 +12346,8 @@
     }
     function run() {
       if (running) return;
+      if (Lampa.Storage.get('pisi_health_auto', true) === false) return;
       try { if (typeof navigator !== 'undefined' && navigator.onLine === false) return; } catch (e) { }
-      var last = parseInt(Lampa.Storage.get('pisi_health_t', 0), 10) || 0;
-      if (Date.now() - last < TTL) return;
       var jobs = [], byKey = {}, seen = {};
       getSourcesConfig().forEach(function (it) {
         var src = Sources[it.key];
@@ -13175,6 +13173,18 @@
         field: {
           name: 'История',
           description: 'Сохранять историю просмотров локально'
+        }
+      });
+      Lampa.SettingsApi.addParam({
+        component: 'pisi',
+        param: {
+          name: 'pisi_health_auto',
+          type: 'trigger',
+          "default": true
+        },
+        field: {
+          name: 'Автопроверка доступности источников',
+          description: 'Источники проверяются только при запуске или перезапуске Лампы: не отвечающие отключаются, ответившие включаются обратно'
         }
       });
       function ensureEditorStyles() {
