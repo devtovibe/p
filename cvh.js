@@ -526,16 +526,107 @@
       };
     };
 
+    // external players (Just+, MX, etc.) get the playlist serialized to JSON, so lazy
+    // function-urls are lost: they only see the current episode. Resolve all links up front.
+    function isExternalPlayer() {
+      try {
+        var p = Lampa.Storage.field('player') || '';
+        return !!p && ['inner', 'lampa', 'tizen', 'orsay', 'ios', 'webos'].indexOf(p) < 0;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    this.resolveAll = function (items, el, s, done) {
+      var _this = this;
+      var idx = items.indexOf(el);
+      var list = items.slice(idx < 0 ? 0 : idx, (idx < 0 ? 0 : idx) + 31); // current + next 30
+      var total = list.length;
+      var result = new Array(total);
+      var finished = 0;
+      var next = 0;
+      var LIMIT = 4;
+      var closed = false;
+
+      function finish() {
+        if (closed) return;
+        closed = true;
+        clearTimeout(timer);
+        done(result.filter(function (c) { return !!c; }));
+      }
+
+      var timer = setTimeout(finish, 12000);
+
+      function worker() {
+        if (closed || next >= total) return;
+        var i = next++;
+        var e = list[i];
+
+        function complete() {
+          finished++;
+          if (finished >= total) finish();
+          else worker();
+        }
+
+        if (e === el) {
+          var c0 = _this.toPlay(e);
+          c0.url = s.url;
+          c0.quality = s.quality;
+          result[i] = c0;
+          complete();
+        } else {
+          _this.resolve(e, function (r) {
+            if (closed) return;
+            if (r && r.url) {
+              var c = _this.toPlay(e);
+              c.url = r.url;
+              c.quality = r.quality;
+              result[i] = c;
+            }
+            complete();
+          });
+        }
+      }
+
+      for (var k = 0; k < Math.min(LIMIT, total); k++) worker();
+
+      return function () {
+        closed = true;
+        clearTimeout(timer);
+      };
+    };
+
     this.play = function (el, items) {
       var _this = this;
-      Lampa.Loading.start(function () { network.clear(); });
+      var cancel = null;
+      Lampa.Loading.start(function () {
+        network.clear();
+        if (cancel) cancel();
+      });
       this.resolve(el, function (s) {
-        Lampa.Loading.stop();
-        if (!s) return Lampa.Noty.show('CVH: нет ссылки. Ответ: ' + LAST, { time: 10000 });
+        if (!s) {
+          Lampa.Loading.stop();
+          return Lampa.Noty.show('CVH: нет ссылки. Ответ: ' + LAST, { time: 10000 });
+        }
 
         var first = _this.toPlay(el);
         first.url = s.url;
         first.quality = s.quality;
+
+        // external player + series: resolve every episode link before launching
+        if (serial && items.length > 1 && isExternalPlayer()) {
+          cancel = _this.resolveAll(items, el, s, function (playlist) {
+            Lampa.Loading.stop();
+            if (!playlist.length) playlist = [first];
+            first.playlist = playlist;
+            Lampa.Player.play(first);
+            Lampa.Player.playlist(playlist);
+            el.mark();
+          });
+          return;
+        }
+
+        Lampa.Loading.stop();
 
         var playlist = [];
         if (serial && items.length > 1) {
