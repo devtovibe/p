@@ -1694,6 +1694,7 @@
           applyRoomStatus(el, r.online ? 'on' : 'off');
           if (hasPic) swapRoomPicture(el, r.picture, element);
           roomCacheSave();
+          scheduleResort();
         }, { noPic: noPic });
       });
       roomPump();
@@ -1702,6 +1703,52 @@
   function roomKnownOffline(element) {
     var c = roomStatusCache[roomKey(element)];
     return !!(c && c.online === false && Date.now() - c.t < 90000);
+  }
+  // Онлайн-комнаты (по последнему известному статусу) идут в начало, остальные сохраняют свой порядок
+  function sortOnlineFirst(list) {
+    roomCacheLoad();
+    var on = [], rest = [];
+    list.forEach(function (b) {
+      var c = roomStatusCache[roomKey(b)];
+      if (c && c.online === true) on.push(b); else rest.push(b);
+    });
+    return on.concat(rest);
+  }
+  var resortTimer = 0;
+  function scheduleResort() {
+    clearTimeout(resortTimer);
+    resortTimer = setTimeout(resortRooms, 1500);
+  }
+  // Когда статусы подгрузились - поднимаем онлайн-карточки наверх прямо на экране, без перезагрузки списка
+  function resortRooms() {
+    try {
+      var act = Lampa.Activity.active();
+      if (!act || act.sourceKey !== 'bookmarks' || act.component !== 'pisi_view_' + Defined.use_api) return;
+      var root = act.activity.render();
+      var $body = root.find('.category-full').first();
+      if (!$body.length) return;
+      var cards = $body.children('.card').get();
+      var firstOther = null, moved = false;
+      for (var i = 0; i < cards.length; i++) {
+        var $c = $(cards[i]);
+        var isFolder = !!$c.find('.pisi-folder-badge').length;
+        var isOn = !!$c.find('.pisi-live-badge.on').length;
+        if (!firstOther) {
+          if (!isFolder && !isOn) firstOther = cards[i];
+        } else if (isOn) {
+          $c.insertBefore(firstOther);
+          moved = true;
+        }
+      }
+      if (!moved) return;
+      var en = Lampa.Controller.enabled();
+      if (en && en.name === 'content' && Lampa.Controller.collectionSet) {
+        var $f = $body.find('.card.focus').first();
+        Lampa.Controller.collectionSet(root);
+        if ($f.length && Lampa.Controller.collectionFocus) Lampa.Controller.collectionFocus($f[0], root);
+      }
+      try { Lampa.Layer.update(); } catch (e) { }
+    } catch (e) { }
   }
   function ensureGridStyles() {
     if (typeof document === 'undefined' || !document.head || document.getElementById('pisi-grid-style')) return;
@@ -1833,7 +1880,7 @@
     };
   }
   function bookmarksView(bookmarks, folderId) {
-    if (folderId) return folderItems(bookmarks, folderId);
+    if (folderId) return sortOnlineFirst(folderItems(bookmarks, folderId));
     var out = [];
     out.push(folderElement('new', 'Новая папка', [], false, true));
     getFolders().forEach(function (f) {
@@ -1858,7 +1905,7 @@
       }
       if (bookmarks.length) out.push(folderElement('auto:all', 'Все закладки', bookmarks, true));
     } else {
-      rest.forEach(function (b) { out.push(b); });
+      sortOnlineFirst(rest).forEach(function (b) { out.push(b); });
     }
     return out;
   }
